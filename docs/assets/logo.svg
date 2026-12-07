@@ -29,7 +29,7 @@
   <rect x="3.75" y="3.75" width="120.5" height="120.5" rx="27.25" stroke="url(#rim-nullg)" stroke-width="1.5"/>
   <!-- Subtle dark inner optical bezel -->
   <rect x="9" y="9" width="110" height="110" rx="22" stroke="#FFFFFF" stroke-opacity="0.05" stroke-width="1"/>
-  <path d="M 32 45 Q 64 16 96 45" stroke="#00E5FF" stroke-width="2.2" stroke-linecap="round" opacity="0.65" filter="url(#glow-nullg)"/><circle cx="82" cy="46" r="3.2" fill="#FF5E1A"/>
+  <path d="M 32 45 Q 64 16 96 45" stroke="#00E5FF" stroke-width="2.2" stroke-linecap="round" opacity="0.70" filter="url(#glow-nullg)"/><circle cx="82" cy="46" r="3.2" fill="#00E5FF"/>
   <!-- Stage 1: Saturated neon gas halo + glow -->
   <g stroke="#A855F7" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow-nullg)">
     <polygon points="64,22 100,43 100,85 64,106 28,85 28,43" stroke-width="4.8"/><circle cx="64" cy="64" r="18" stroke-width="4.8"/><line x1="46" y1="82" x2="82" y2="46" stroke-width="4.8"/>

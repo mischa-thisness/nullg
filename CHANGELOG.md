@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **OLED × Google Neon Visual Suite & README Overhaul (`docs/assets/`, `README.md`):** Replaced procedural wireframe artwork with a photorealistic 3D borosilicate violet/cyan zero-gravity `∅` & smoked-crystal silicon sculpture across `hero-banner.png` (`1600x520`) and `social-preview.png` (`1280x640`), refreshed `architecture.png` (`1600px`) with live Step 3 + Gate 0A–0C verified metrics (`5/5 leanchecker`, `721` decls, `0 sorryAx`, `52/52` Linux tests, `7/7` Landlock+`bwrap` probes), removed legacy `nullg-aurora` branding from all assets, and added the **Why "NullG"?** mission statement & reproducible local verification commands to `README.md`.
 - **Monorepo Consolidation (`mischa-thisness/nullg`):** Consolidated all first-party Rust crates, Lean 4 proofs, static verifier (`nullg-verify`), executable negative controls, hardware gate harnesses, and distro specs into the single flagship repository `mischa-thisness/nullg` (renamed from `nullg-aurora`), retiring the 6 unpatched `nullg-*` upstream mirror forks in favor of immutable upstream SHA pins in [`sources.lock.json`](sources.lock.json).
 
 ### Added

@@ -1,35 +1,40 @@
 <!-- oled-neon:hero:start -->
 <p align="center">
-  <img src="docs/assets/hero-banner.png" alt="NullG — Minimal Boot-to-Antigravity Apple Silicon Linux" width="100%" />
+  <img src="docs/assets/hero-banner.png" alt="NullG — Zero-Gravity Apple Silicon Linux with Lean 4 Verified Policy Cores" width="100%" />
 </p>
 <!-- oled-neon:hero:end -->
 
 <p align="center">
+  <a href="VERIFICATION.md"><img src="https://img.shields.io/badge/Lean_4_+_Aeneas-721_Decls_%C2%B7_0_sorryAx-10B981?style=flat-square&labelColor=111116" alt="Lean 4 + Aeneas Verified" /></a>
+  <a href="docs/gates/GATE_0A_0C_QUALIFICATION_RECORD.md"><img src="https://img.shields.io/badge/Physical_j516s-Gates_0A--0C_PASS-00E5FF?style=flat-square&labelColor=111116" alt="Physical j516s Gates 0A-0C PASS" /></a>
   <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Architecture-v3.2_Council_Hardened-A855F7?style=flat-square&labelColor=111116" alt="Architecture v3.2" /></a>
-  <a href="docs/COUNCIL_AUDIT_CNL-20261207-A518.md"><img src="https://img.shields.io/badge/Council_Audit-CNL--20261207--A518_(PIVOT_93%25)-00E5FF?style=flat-square&labelColor=111116" alt="Council Audit CNL-20261207-A518" /></a>
-  <a href="VERIFICATION.md"><img src="https://img.shields.io/badge/Lean_4_+_Aeneas-2_Verified_Cores_%C2%B7_0_sorry-10B981?style=flat-square&labelColor=111116" alt="Lean 4 + Aeneas" /></a>
-  <a href="ROADMAP.md"><img src="https://img.shields.io/badge/Stage-Phase_0_Step_3_Verified_%C2%B7_Gates_0A--0C_PASS-FF5E1A?style=flat-square&labelColor=111116" alt="Stage" /></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Stable_Rust-6_Crates_%C2%B7_52%2F52_Linux_Tests-FF5E1A?style=flat-square&labelColor=111116" alt="Stable Rust 6 Crates" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-A1A1AA?style=flat-square&labelColor=111116" alt="MIT License" /></a>
 </p>
 
-> **Minimal Boot-to-Antigravity Arch Linux ARM (`aarch64`) distribution for Apple Silicon**, built directly on [**Aurora Silicon**](https://github.com/aurora-silicon) (`linux-aurora 7.3.0`, `mesa-aurora 26.3`, `aurora-platform`, Limine), pairing a hardened stable-Rust runtime plane (`nullg-bootctl`, `nullg-login`, `nullg-opbroker`, `nullg-confinement`, `niri`, `greetd`, `oo7`, `sudo-rs`, `ntpd-rs`, `uutils`, `fish 4`, `alacritty`) with **two Charon + Aeneas → Lean 4 (`v4.36.0`) kernel-checked policy cores** (`boot-policy-core` and `net-policy-core`), `nullg-verify`, Landlock/`bwrap` agent-subshell confinement, and hardware-tested LUKS2 + `btrfs-overlayfs` rollback — all unified in a single monorepo (`mischa-thisness/nullg`).
+> **Minimal Boot-to-Antigravity Arch Linux ARM (`aarch64`) distribution for Apple Silicon**, built directly on [**Aurora Silicon**](https://github.com/aurora-silicon) (`linux-aurora 7.3.0` native 16K pages, `mesa-aurora 26.3` native AGX3 GLES + Borealis Vulkan 1.4, Limine), pairing a hardened stable-Rust runtime plane (`nullg-bootctl`, `nullg-login`, `nullg-opbroker`, `nullg-confinement`, `niri`, `greetd`, `oo7`, `sudo-rs`, `ntpd-rs`, `uutils`, `fish 4`, `alacritty`) with **two Charon + Aeneas → Lean 4 (`v4.36.0`) kernel-checked policy cores** (`boot-policy-core`, `net-policy-core`), frozen static gatekeeper **`nullg-verify`**, kernel **Landlock + `bwrap`** agent-subshell confinement, and hardware-tested **LUKS2 + `btrfs-overlayfs`** read-only Snapper rollback.
 >
-> **Status:** Pre-release (`v0.1` bring-up). **Physical `j516s` Gates 0A, 0B, and 0C PASSED (`2026-12-07`)** and **Phase 0 / Step 3 verified** (`leanchecker` 5/5 modules, `721` declarations, `0 sorryAx`, `0 Lean.ofReduceBool`, live `j516s` `nft` packet-drop & 7/7 Landlock+`bwrap` escape probes PASS). Next: Step 4 signed `[nullg]` feed, Schema-5 catalog, and 14-day burn-in ahead of the `2026-12-20` mandatory Council revisit ([`CNL-20261207-A518`](docs/COUNCIL_AUDIT_CNL-20261207-A518.md)).
+> **Current Status (`2026-12-07`):** **Physical `j516s` Gates 0A, 0B, and 0C PASSED** and **Phase 0 / Step 3 verified** (`leanchecker` 5/5 modules, `721` declarations, `0 sorryAx`, `0 Lean.ofReduceBool`, live `j516s` dual-netns `nftables` packet-drop & `7/7` Landlock ABI v11 + `bwrap` escape probes PASS). Next: Step 4 signed `[nullg]` feed, Schema-5 catalog, and 14-day physical burn-in ahead of the `2026-12-20` mandatory Council revisit ([`CNL-20261207-A518`](docs/COUNCIL_AUDIT_CNL-20261207-A518.md)).
 
-[Why NullG?](#why-nullg) · [Architecture](#architecture--verification-boundary) · [Monorepo Structure](#monorepo-structure--compilation-firewall) · [Hardware Matrix](#apple-silicon-hardware-matrix) · [Verification & TCB](#formal-verification--honest-tcb) · [Docs & Roadmap](#documentation)
+[Why "NullG"?](#why-nullg) · [Architecture](#architecture--verification-boundary) · [Monorepo & Firewall](#monorepo-structure--compilation-firewall) · [Verified Ledger](#live-verification-ledger-2026-12-07) · [Hardware Matrix](#apple-silicon-hardware-matrix) · [Honest TCB](#formal-verification--honest-tcb) · [Reproduce](#reproduce-verification-locally)
 
 ---
 
-## Why NullG?
+## Why "NullG"?
 
-Most Apple Silicon Linux setups either ship full desktop environments (GNOME/KDE) with heavy background daemons, or assemble unverified shell scripts around rolling updates and AI coding agents. **`nullg`** takes an empirical, minimal-TCB systems engineering approach:
+The name **NullG** (`0g` / `∅`) encodes the entire mission statement of this operating system in two tightly coupled ideas:
 
-- **Built on Signed Aurora Hardware — Zero Kernel/Mesa Forks:** Consumes [`aurora-silicon/alarm-aurora`](https://github.com/aurora-silicon/alarm-aurora) directly (`linux-aurora 7.3.0` on native 16K pages, `mesa-aurora 26.3` native AGX3 Gallium GL/GLES + Borealis Vulkan, `aura` / `m1n1`, `uboot-aurora`, `speakerguardd`, `aurora-platform` LUKS2 first-boot).
-- **120Hz ProMotion + Exact `scale=2` Pure Wayland (Zero XWayland):** Qualified on `j516s` at `3456x2234@120Hz` with flicker-free `appledrm` takeover, running **Antigravity `v2.38.0`** (`Electron/44.9.1`) and ALARM **`chromium`** on **native 16K pages** (no experimental `userpages 4k` wrapping, no `--no-sandbox`) over Wayland Ozone (`--ozone-platform=wayland --password-store=gnome-libsecret`).
-- **Hardened Single-UID Confinement Without Breaking OAuth:** Abolishes `NOPASSWD` on root, `/boot/efi`, updates, firewall, and snapshots; removes `paru` from the base image; isolates `OP_SERVICE_ACCOUNT_TOKEN` behind dedicated `0600` `nullg-opbroker` (`SO_PEERCRED` + `LoadCredential` + `allowlist.toml` + non-secret audit log); and wraps Antigravity agent tool subshells in **kernel Landlock + `bwrap`** (`nullg-confinement`) stripping `DBUS_SESSION_BUS_ADDRESS`, `NIRI_SOCKET`, and Chromium profile reads while preserving GUI OAuth (`antigravity://` + `xdg-desktop-portal` + `oo7-daemon`).
-- **Real LUKS2 + Read-Only Snapper Rollback:** Ships a hardware-tested systemd-native **`btrfs-overlayfs` mkinitcpio hook** over `aurora-btrfs-v1` (`rootflags=subvol=root`), lockstep kernel/initramfs generation pairing (`<= 3` ESP slots, dynamic `>= 30%` free ESP headroom), and hybrid atomic `/boot/efi/limine.conf` rename + `aurora-limine-oneshot` (`ubootefi.var` CRC32) confirmation via `nullg-bootctl`.
-- **Pruned, Non-Vacuous Lean 4 Proofs + Negative Controls:** Verifies the two highest-leverage policy cores (`boot-policy-core` and `net-policy-core`) via pinned **Charon (`nightly-2026-11-25`) + Aeneas (`lean4:v4.36.0`)** behind a nightly/stable compilation firewall, paired with frozen `nullg-verify`, `spec-pins.sha256`, executable negative controls (`nft -c -f`, live dual-netns packet drops, corrupt-generation rollback tests, Gate 0B escape probes), and an explicit [`VERIFICATION.md`](VERIFICATION.md) non-claims boundary.
-- **18 GB Unified RAM Hygiene & SoC Safety Gating:** Ships `zram` + `systemd-oomd` (pinning `nullg-login` and compositor at `OOMScoreAdjust=-900`) and delivers v0 via an upstream `aurora-installer` **Schema-5 catalog** that hard-blocks un-admitted M3 Max `T6031` and `T6034` chips pre-partition.
+1. **Zero Gravity (`0g` = Antigravity):**
+   In physics, *null gravity* (`0g`) is the state of weightlessness — **Antigravity**. NullG exists to boot Apple Silicon hardware straight into **Google Antigravity** with zero desktop-environment drag: no GNOME or KDE daemon sprawl, no XWayland compatibility shim, no unreviewed AUR helper baked into the base image, and no background bloat competing for unified RAM or 120Hz frame pacing (`3456×2234 @ 120.000 Hz`, exact `scale=2`, native 16K pages).
+2. **`Null` (`∅`) — Driving Unnecessary Trust & Attack Surface to Zero:**
+   Every non-essential privilege, network listener, and proof gap is explicitly reduced to the empty set (`∅`):
+   - **`0` non-loopback inbound ports** in v0 (`net-policy-core` compiles strict `inet nullg_filter` `input drop` / `forward drop`, proven in Lean 4 and validated with live `j516s` network-namespace packet drops).
+   - **`0` `sorryAx` and `0` `Lean.ofReduceBool`** across all `721` Lean 4 declarations replayed by `leanchecker` (`⊆ {propext, Classical.choice, Quot.sound}`).
+   - **`0` `NOPASSWD` sudo rules** for root, `/boot/efi`, updates, firewall, or snapshots, and **`0` ambient `OP_SERVICE_ACCOUNT_TOKEN`** exposure (`nullg-opbroker` isolates credentials behind `0600` `LoadCredential` + `SO_PEERCRED` + `allowlist.toml`).
+   - **`0` escapes across `7/7` Gate 0B adversarial agent-subshell probes** on physical `j516s` (`nullg-confinement` layers kernel Landlock `landlock_restrict_self` on top of `bwrap` while preserving online DNS and desktop OAuth).
+   - **`0` XWayland layers, `0` `--no-sandbox` workarounds, `0` `userpages 4k` hacks, and `0` `dtb_path` overrides** that break Aura/U-Boot runtime devicetree fixups.
+
+The NullG emblem — a luminous empty-set `∅` levitating weightlessly above smoked Apple Silicon crystal strata — visually pairs both halves of that contract: **effortless zero-G boot-to-Antigravity ergonomics** anchored by **minimal-TCB, mechanically verified invariants**.
 
 ---
 
@@ -37,42 +42,58 @@ Most Apple Silicon Linux setups either ship full desktop environments (GNOME/KDE
 ## Architecture & Verification Boundary
 
 <p align="center">
-  <img src="docs/assets/architecture.png" alt="NullG v3.2 Architecture & Formal Verification Boundary" width="100%" />
+  <img src="docs/assets/architecture.png" alt="NullG v3.2 Architecture, Verification Pipeline & Gate 0A-0C Qualification" width="100%" />
 </p>
 <!-- oled-neon:arch:end -->
 
-Full architectural specification: [**`docs/ARCHITECTURE.md`**](docs/ARCHITECTURE.md) (v3.2 — Council-Hardened).
+Full architectural specification: [**`docs/ARCHITECTURE.md`**](docs/ARCHITECTURE.md) (v3.2 — Council-Hardened per [`CNL-20261207-A518`](docs/COUNCIL_AUDIT_CNL-20261207-A518.md)).
 
 ---
 
 ## Monorepo Structure & Compilation Firewall
 
-Only the two zero-dependency `#![no_std]` `#![forbid(unsafe_code)]` policy cores are extracted via pinned Charon (`nightly-2026-11-25`) → Aeneas (`7d2dc399`) → Lean 4 (`v4.36.0`). All runtime OS binaries compile cleanly on **stable Rust**.
+NullG enforces a strict **nightly / stable compilation firewall** inside one unified repository: only the two zero-dependency `#![no_std]` `#![forbid(unsafe_code)]` policy cores are extracted under pinned **Charon** (`e24d7237`, `nightly-2026-11-25`) → **Aeneas** (`7d2dc399`) → **Lean 4** (`v4.36.0`). Every shipped runtime OS binary compiles cleanly on **stable Rust**.
 
-| Path | Role | Toolchain / Gate |
+| Path | Role | Verification / Toolchain |
 | :--- | :--- | :--- |
-| `crates/boot-policy-core` | Zero-dep `#![no_std]` boot generation, rollback monotonicity, dynamic `j516s` ESP byte budget (`>= 30%` free, `<= 3` slots), GC safety & `fsck.vfat` `0\|1` policy core | Charon + Aeneas → `lean/Proofs/BootPolicyProofs.lean` (`leanchecker`, `0 sorryAx`) |
-| `crates/net-policy-core` | Zero-dep `#![no_std]` canonical default-deny `inet nullg_filter` `nftables` AST compiler + packet-filter semantics | Charon + Aeneas → `lean/Proofs/NetPolicyProofs.lean` (`leanchecker`, `0 sorryAx`) |
-| `crates/nullg-bootctl` | Stable-Rust boot & update manager (`nullg-bootctl`, `nullg-update`) consuming `boot-policy-core` | Stable Rust (`#![forbid(unsafe_code)]`) + corrupt-gen rollback suite |
-| `crates/nullg-login` | Minimal `greetd` IPC greeter + fail-closed `ext_session_lock_v1` lockscreen (`VT_LOCKSWITCH`, `OOMScoreAdjust=-900`, `pam_oo7.so`) | Stable Rust (zero-C-dep Wayland wire client) |
-| `crates/nullg-opbroker` | Dedicated `_opbroker` Unix socket 1Password broker (`LoadCredential`, `SO_PEERCRED`, `/proc` + cgroup checks, `allowlist.toml`, rate limit, non-secret audit log) | Stable Rust + live Linux `SO_PEERCRED` suite |
-| `crates/nullg-confinement` | Two-stage kernel Landlock (`landlock_restrict_self`) + `bwrap` agent-subshell wrapper | Stable Rust + 7/7 live `j516s` Gate 0B escape probes |
-| `lean/` | Charon/Aeneas `Generated/`, `Proofs/`, and frozen static gatekeeper `NullgVerify` (`lake exe nullg-verify`) | Lean 4 `v4.36.0` + `leanchecker` |
-| `scripts/negative_controls/` | Live `nft -c -f` + dual-netns packet drops, `leanchecker` + exhaustive axiom audit, and `spec-pins.sha256` generator/verifier | Linux / `aarch64` CI + `j516s` |
-| `gates/` & `docs/` | Physical `j516s` Gate 0A–0C qualification record, `btrfs-overlayfs` mkinitcpio hook, confinement & rollback harnesses, Council audit, and architecture spec | Hardware-qualified on physical `j516s` (`2026-12-07`) |
+| [`crates/boot-policy-core`](crates/boot-policy-core/src/lib.rs) | Zero-dep `#![no_std]` boot generation, rollback monotonicity, dynamic `j516s` 511 MiB ESP byte budget (`free * 100 >= total * 30`, `<= 3` slots), GC safety & `fsck.vfat` `0\|1` policy core | Charon + Aeneas → [`BootPolicyProofs.lean`](lean/Proofs/BootPolicyProofs.lean) (`leanchecker` PASS, `0 sorryAx`) |
+| [`crates/net-policy-core`](crates/net-policy-core/src/lib.rs) | Zero-dep `#![no_std]` canonical default-deny `inet nullg_filter` `nftables` AST compiler + formal packet-filter semantics | Charon + Aeneas → [`NetPolicyProofs.lean`](lean/Proofs/NetPolicyProofs.lean) (`leanchecker` PASS, `0 sorryAx`) |
+| [`crates/nullg-bootctl`](crates/nullg-bootctl/src/manager.rs) | Stable-Rust (`#![forbid(unsafe_code)]`) boot & update manager (`nullg-bootctl`, `nullg-update`) consuming `boot-policy-core`, atomic FAT32 staging, `aurora-limine-oneshot` & `fsck.vfat -a` `0\|1` | Stable Rust + `7/7` corrupt-generation rollback tests |
+| [`crates/nullg-login`](crates/nullg-login/src/lock_state.rs) | Minimal `greetd` IPC greeter + fail-closed zero-C-dep pure-Rust Wayland `ext_session_lock_v1` lockscreen (`VT_LOCKSWITCH`, `OOMScoreAdjust=-900`, `pam_oo7.so` on `graphical.target`) | Stable Rust + `10/10` IPC & fail-closed lock tests |
+| [`crates/nullg-opbroker`](crates/nullg-opbroker/src/broker.rs) | Dedicated `_opbroker` Unix socket daemon (`LoadCredential` `0600` token, `SO_PEERCRED`, `/proc/<pid>/{exe,cgroup,status,ns}`, `allowlist.toml`, per-UID rate limit, non-secret JSON audit log) | Stable Rust + `11/11` Linux `SO_PEERCRED` & zero-leak tests |
+| [`crates/nullg-confinement`](crates/nullg-confinement/src/runtime.rs) | Two-stage kernel Landlock (`landlock_restrict_self`, ABI v1..v5) + `bwrap` agent-subshell wrapper (drop-in replacement for `nullg-agent-shell.sh`, online `systemd-resolved` DNS bind) | Stable Rust + `7/7` live `j516s` Gate 0B escape probes (`0` escapes) |
+| [`lean/`](lean/lakefile.toml) | Charon/Aeneas `Generated/`, zero-`sorry` `Proofs/`, and frozen Lean 4 static gatekeeper `NullgVerify` (`lake exe nullg-verify`, pure Lean 4 FIPS 180-4 SHA-256) | Lean 4 `v4.36.0` + `leanchecker` |
+| [`scripts/negative_controls/`](scripts/negative_controls/) | Live `nft -c -f` + dual-netns packet drops, `leanchecker` + exhaustive `Lean.collectAxioms` gate, and deterministic `spec-pins.sha256` generator/verifier | Linux / `aarch64` CI + physical `j516s` |
+| [`gates/`](gates/) & [`docs/`](docs/) | Physical `j516s` Gate 0A–0C qualification record, systemd-native `btrfs-overlayfs` mkinitcpio hook, confinement & rollback harnesses, and Council audit | Hardware-qualified on physical `j516s` (`2026-12-07`) |
 
-> **Deferred Scope (Explicitly Excluded in v0.1):** Custom compositor `nullg-wm` (Phase 1), custom UEFI loader `nullg-uki-boot` (Phase 2), and branded Swift DMG installer `nullg-mac-installer` (post-v1.0) are excluded until the 14-day daily-driver burn-in on `j516s` and the `2026-12-20` mandatory Council revisit.
+> **Deferred Scope (Explicitly Excluded in v0.1):** Custom compositor `nullg-wm` (Phase 1), custom UEFI loader `nullg-uki-boot` (Phase 2), and branded macOS DMG installer (post-v1.0) remain gated behind the 14-day daily-driver burn-in on physical `j516s` and the `2026-12-20` mandatory Council revisit.
+
+---
+
+## Live Verification Ledger (`2026-12-07`)
+
+Every theorem, test suite, and hardware gate below was executed and verified directly (full details in [`VERIFICATION.md`](VERIFICATION.md) and [`GATE_0A_0C_QUALIFICATION_RECORD.md`](docs/gates/GATE_0A_0C_QUALIFICATION_RECORD.md)):
+
+| Verification Gate | Target / Environment | Result | Measured Evidence |
+| :--- | :--- | :---: | :--- |
+| **Gate 0A — Positive Control** | Physical `j516s` (`Mac15,7`, M3 Pro `T6030`, `G15S`, 18 GB) | **PASS** | `linux-aurora 7.3.0` native 16K pages, `mesa-aurora 26.3` AGX3 GL `4.6` + Borealis Vulkan `1.4.363`, `niri 26.04` `3456×2234@120Hz` `scale=2`, `Antigravity v2.38.0` + `Chromium 158` (zero `--no-sandbox`, zero XWayland), `oo7-daemon` OAuth reboot persistence, `5/5` `s2idle` cycles (`0` GPU faults), 27-interface `WAYLAND_DEBUG=client` trace. |
+| **Gate 0B — Adversarial Confinement** | Physical `j516s` (`nullg-confinement` Landlock ABI v11 + `bwrap 0.13.1`) | **PASS** | `nullg-gate0b-probe.sh --full`: **7/7 adversarial escape probes PASS (`0` escapes, `264 ms`, `16.9 MiB` peak)**, `CapEff=0`, `NoNewPrivs=1`, online DNS intact via RO `stub-resolv.conf`, `--offline` Landlock TCP bind denied (`EACCES`). |
+| **Gate 0C — LUKS2 + `btrfs-overlayfs` Rollback** | Physical `j516s` (`aurora-btrfs-v1`, 511 MiB ESP) | **PASS** | Intentional `G2-broken` 4 KiB corrupt `initramfs.img` + `panic=3` rolled back hands-off via `aurora-limine-oneshot` (`ubootefi.var` CRC32) into RO Snapper snapshot `#1` via `btrfs-overlayfs` (`0` failed units), then restored `mode=normal-rw` (`31.9% >= 30%` free ESP). |
+| **Lean 4 Proofs + `leanchecker` Replay** | `leanprover/lean4:v4.36.0` (Charon `e24d7237` → Aeneas `7d2dc399`) | **PASS** | `3,626` Lake jobs; `leanchecker` **5/5** modules (`Generated.*`, `Proofs.*`, `NullgVerify.PolicyAudit`); **721 declarations** (`198` theorems, `523` defs): **0 `sorryAx`**, **0 `Lean.ofReduceBool`**, axioms `['Classical.choice', 'Quot.sound', 'propext']`. |
+| **`nullg-verify` Static Gatekeeper** | `lake exe nullg-verify` | **PASS** | `--self-test` **18/18 PASS**; `T6030` allowed, M3 Max `T6031`/`T6034` hard-blocked; `10-nullg-sudoers.conf` zero-`NOPASSWD` PASS; `spec-pins.sha256` **11/11** FIPS 180-4 SHA-256 pins verified. |
+| **`net-policy-core` Live Firewall Controls** | Physical `j516s` (`aarch64`, `nft` + unprivileged dual-netns `unshare -Urn`) | **PASS** | **7/7** compiler fail-closed rejections; **3/3** `nft -c -f` checks; all **3** live packet-drop phases PASS with kernel counters (`v0` drop `3`; `mesh` `tailscale0_accept=1, drop=2`; `diag-tb4` `diag_accept=1, drop=2`). |
+| **Stable Rust Test Suite & `aarch64` Build** | `rustc 1.100.0` (Windows + Linux `x86_64` + `aarch64-unknown-linux-gnu`) | **PASS** | Windows **49/49 PASS**; Linux `x86_64` **52/52 PASS** (`0` clippy warnings); all 4 runtime binaries + `render_nft` cross-compiled cleanly to `ARM aarch64` PIE ELFs. |
 
 ---
 
 ## Apple Silicon Hardware Matrix
 
-NullG strictly follows [`aurora-silicon/hardware-validation`](https://github.com/aurora-silicon/hardware-validation) rather than broad marketing claims:
+NullG strictly follows [`aurora-silicon/hardware-validation`](https://github.com/aurora-silicon/hardware-validation) and enforces a pre-partition SoC allowlist in `nullg-verify` and Schema-5 catalogs:
 
 | Chip Family | SoC / GPU | Aurora GPU Status (`2026-12-07`) | NullG v0.1 Catalog Policy |
 | :--- | :--- | :--- | :--- |
-| **M3 Pro** *(Primary Bring-Up: 16" `j516s`)* | `T6030` / `G15S` | Native AGX3 GLES + Borealis Vulkan 1.4 (`vkcube` + `gpubench` 14/14, 0 faults across `s2idle` & deep sleep) | **Qualified (Gates 0A–0C PASS)** |
-| **M3** | `T8122` / `G15G` | Borealis Vulkan 1.4 + GL running (CTS 2883/2883, 0 faults on fw `27.2`) | Admitted in v0.1 |
+| **M3 Pro** *(Primary Bring-Up: 16" `j516s`)* | `T6030` / `G15S` | Native AGX3 GL `4.6` / GLES `3.2` + Borealis Vulkan `1.4` (`0` faults across `s2idle` & deep sleep) | **Qualified (Gates 0A–0C PASS)** |
+| **M3** | `T8122` / `G15G` | Borealis Vulkan `1.4` + GL running (CTS `2883/2883`, `0` faults on fw `27.2`) | Admitted in v0.1 |
 | **M1 / M1 Pro / M1 Max / M2 / M2 Pro / M2 Max** | `T8103–T6021` | Qualified on Aurora ALARM + Limine | Admitted in v0.1 |
 | **M3 Max (16-core CPU / 40-core GPU)** | `T6031` / `G15C` | No render node on main kernel w/ fw `27.2` yet (`linux#4168`) | **HARD BLOCKED pre-partition** |
 | **M3 Max (14-core CPU / 30-core GPU)** | `T6034` | Not admitted by kernel or Mesa yet | **HARD BLOCKED pre-partition** |
@@ -81,26 +102,46 @@ NullG strictly follows [`aurora-silicon/hardware-validation`](https://github.com
 
 ## Formal Verification & Honest TCB
 
-NullG rejects "proof theater" and documents its exact Trusted Computing Base and verified run record in [**`VERIFICATION.md`**](VERIFICATION.md) and [**`spec-pins.sha256`**](spec-pins.sha256):
+NullG rejects "proof theater" and publishes its explicit Trusted Computing Base and non-claims in [**`VERIFICATION.md`**](VERIFICATION.md):
 
-| Scope | What Is Guaranteed | What Is Explicitly NOT Claimed |
+| Scope | What Is Mechanically Guaranteed | What Is Explicitly NOT Claimed |
 | :--- | :--- | :--- |
-| **`boot-policy-core`** *(Lean 4)* | Rollback monotonicity, `<= 3` ESP slots + dynamic `>= 30%` free headroom, GC safety, lockstep pairing, zero `dtb_path`, `fsck.vfat` `0\|1` (`0 sorryAx`, `leanchecker` PASS) | Does not verify U-Boot FAT32, Limine C binary, Btrfs kernel code, or `mkinitcpio` scripts |
-| **`net-policy-core`** *(Lean 4)* | Default-deny `input drop` `nftables` AST + tunnel-scoped mesh monotonicity (`0 sorryAx`, `leanchecker` PASS), paired with live `j516s` `nft -c -f` & dual-netns packet drops | Does not verify kernel `nf_tables` runtime or userspace `nft` parser |
-| **Runtime Rust Stack** *(Stable Rust)* | `#![forbid(unsafe_code)]` (except isolated audited Linux syscall wrappers), unit/property tests, live `j516s` 7/7 Gate 0B Landlock+`bwrap` probes | Not Lean-verified; PAM, `oo7-daemon`, `greetd`, `bwrap`, Landlock, and Smithay/libdrm stay in external TCB |
-| **Hardware / Single-UID GUI** | Subshell confinement isolates agent commands from secrets & `NIRI_SOCKET`; per-Mac calibration never redistributed | Aurora U-Boot lacks hardware UEFI Secure Boot over FAT32 ESP (no physical Evil-Maid claim); Electron/Chromium GUI share UID 1000 with `oo7-daemon` |
+| **`boot-policy-core`** *(Lean 4)* | `rollback_monotonicity`, `esp_quota_bounded` (`<= 3` slots & `free * 100 >= total * 30`, incl. `j516s` 511 MiB witnesses), `gc_safety`, `cmdline_and_disk_invariants`, `fsck_vfat_exit_ok_iff` (`0 sorryAx`, `leanchecker` PASS) | Does not verify U-Boot FAT32, Limine C binary, Btrfs kernel code, or `mkinitcpio` shell plumbing |
+| **`net-policy-core`** *(Lean 4)* | `default_deny_inbound` (`input drop`, `forward drop`, zero non-loopback ingress in v0) and `mesh_tunnel_scoping` (`0 sorryAx`, `leanchecker` PASS), paired with live `nft -c -f` & dual-netns packet drops | Does not verify Linux kernel `nf_tables` runtime or userspace `nft` parser |
+| **Runtime Rust Stack** *(Stable Rust)* | `#![forbid(unsafe_code)]` (except isolated audited Linux syscall wrappers), unit/property tests, live `j516s` `7/7` Gate 0B Landlock+`bwrap` probes | Not Lean-verified; PAM, `pam_oo7.so`, `oo7-daemon`, `greetd`, `bwrap`, Landlock, and Smithay/libdrm stay in external TCB |
+| **Hardware & Single-UID GUI** | Agent subshells are kernel-isolated from secrets, `oo7-daemon`, `NIRI_SOCKET`, `_opbroker`, `/boot/efi`, and `/.snapshots`; per-Mac calibration never redistributed | Aurora U-Boot lacks hardware UEFI Secure Boot over FAT32 ESP (no physical Evil-Maid claim); Electron/Chromium GUI share UID 1000 with `oo7-daemon` |
+
+---
+
+## Reproduce Verification Locally
+
+```bash
+# 1. Run all 6 stable-Rust crates (policy cores + runtime plane + rollback & security negative controls)
+cargo test --workspace
+
+# 2. Build all Lean 4 targets + run independent leanchecker replay & exhaustive axiom audit (0 sorryAx)
+python3 scripts/negative_controls/check_axioms_and_leanchecker.py
+
+# 3. Run the frozen Lean 4 static policy gatekeeper & SHA-256 spec-pin verification
+(cd lean && lake exe nullg-verify --self-test)
+(cd lean && lake exe nullg-verify --check-sudoers ../gates/gate-0b/templates/10-nullg-sudoers.conf)
+(cd lean && lake exe nullg-verify --check-spec-pins ../spec-pins.sha256 --root ..)
+
+# 4. Run live nftables syntax & unprivileged dual-netns packet-drop negative controls (Linux)
+bash scripts/negative_controls/run_nft_negative_controls.sh
+```
 
 ---
 
 ## Documentation
 
 - [**Physical `j516s` Gate 0A–0C Qualification Record**](docs/gates/GATE_0A_0C_QUALIFICATION_RECORD.md) — Empirical PASS evidence across all three entry gates (`2026-12-07`)
-- [**Unified Gate 0A–0C Execution Plan**](docs/gates/EXECUTION_PLAN_GATE_0A_0C.md) — Physical `j516s` bring-up runbooks, opt-in Appendix A TB4/USB4 PQ diagnostics, Gate 0B confinement probes, and Gate 0C `btrfs-overlayfs` rollback harnesses
 - [**Architecture & Design Specification (v3.2)**](docs/ARCHITECTURE.md) — Full stack, BOM, 2-core verification plan, and Appendix A TB4/USB4 PQ bring-up harness
-- [**Executive Council Audit (`CNL-20261207-A518`)**](docs/COUNCIL_AUDIT_CNL-20261207-A518.md) — 7-seat adversarial deliberation, 6 primary-source tie-breaker verifications, fault-line rulings, and armed kill criteria
+- [**Executive Council Audit (`CNL-20261207-A518`)**](docs/COUNCIL_AUDIT_CNL-20261207-A518.md) — 7-seat adversarial deliberation, 6 primary-source tie-breakers, fault-line rulings, and armed kill criteria
 - [**Verification Boundary & Non-Claims (`VERIFICATION.md`)**](VERIFICATION.md) — Explicit TCB matrix, compilation firewall, negative controls, and live verification run record
 - [**Specification Closure Pins (`spec-pins.sha256`)**](spec-pins.sha256) & [**Upstream Toolchain Pins (`sources.lock.json`)**](sources.lock.json) — Immutable SHA-256 & upstream commit digests replacing unpatched forks
-- [**Execution Roadmap (`ROADMAP.md`)**](ROADMAP.md) — Gate 0A–0C checklist, Phase 0 Step 3–4 tracker, v0.1 burn-in, and Phase 1/2 upgrade caps
+- [**Unified Gate 0A–0C Execution Plan**](docs/gates/EXECUTION_PLAN_GATE_0A_0C.md) — Gate 0A smoke harness, Gate 0B confinement probes, and Gate 0C `btrfs-overlayfs` rollback plan
+- [**Execution Roadmap (`ROADMAP.md`)**](ROADMAP.md) — Gate 0A–0C & Step 3 PASS, Step 4 burn-in, and Phase 1/2 upgrade caps
 - [**Release History (`CHANGELOG.md`)**](CHANGELOG.md) — Keep a Changelog 1.1.0 + SemVer
 
 ---
