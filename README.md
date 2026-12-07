@@ -98,6 +98,7 @@ NullG rejects "proof theater" and documents its exact Trusted Computing Base in 
 
 ## Documentation
 
+- [**Unified Gate 0A–0C Execution Plan**](docs/gates/EXECUTION_PLAN_GATE_0A_0C.md) — Physical `j516s` bring-up runbooks, opt-in Appendix A TB4/USB4 PQ diagnostics, Gate 0B confinement probes, and Gate 0C `btrfs-overlayfs` rollback harnesses
 - [**Architecture & Design Specification (v3.2)**](docs/ARCHITECTURE.md) — Full stack, BOM, 2-core verification plan, and Appendix A TB4/USB4 PQ bring-up harness
 - [**Executive Council Audit (`CNL-20261207-A518`)**](docs/COUNCIL_AUDIT_CNL-20261207-A518.md) — 7-seat adversarial deliberation, 6 primary-source tie-breaker verifications, fault-line rulings, and armed kill criteria
 - [**Verification Boundary & Non-Claims (`VERIFICATION.md`)**](VERIFICATION.md) — Explicit TCB matrix, compilation firewall, and negative controls

@@ -307,6 +307,16 @@ BWRAP_ARGS+=(
   --remount-ro /run/nullg-opbroker
 )
 
+# When online, preserve systemd-resolved's /etc/resolv.conf symlink target
+# (e.g., /run/systemd/resolve/stub-resolv.conf) as a read-only regular file
+# so DNS works inside bwrap without exposing any host /run sockets.
+if (( ! OFFLINE )) && [[ -L /etc/resolv.conf ]]; then
+  resolv_real="$(realpath -e /etc/resolv.conf 2>/dev/null || true)"
+  if [[ -n "$resolv_real" && -f "$resolv_real" && "$resolv_real" == /run/* ]]; then
+    BWRAP_ARGS+=(--ro-bind "$resolv_real" "$resolv_real")
+  fi
+fi
+
 # Optional opt-in Wayland socket forwarding ONLY when explicitly requested.
 if (( ALLOW_WAYLAND )) && [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
   host_xdg="${XDG_RUNTIME_DIR:-/run/user/$CURRENT_UID}"

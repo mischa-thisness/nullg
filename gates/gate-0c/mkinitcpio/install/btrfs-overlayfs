@@ -21,7 +21,7 @@ build() {
   add_module btrfs
 
   local bin
-  for bin in bash btrfs findmnt mount umount modprobe awk sed grep mkdir cat rm tr; do
+  for bin in bash btrfs findmnt mount umount modprobe awk sed grep mkdir rmdir mv cat rm tr tail; do
     if command -v "$bin" >/dev/null 2>&1; then
       add_binary "$(command -v "$bin")"
     fi
