@@ -1,0 +1,29 @@
+# NullG v3.2 Appendix A — Opt-In TB4/USB4 P2P Diagnostic Link Template
+# Target path on device: /etc/systemd/network/10-nullg-tb4.network
+#
+# WARNING — STRICTLY OPT-IN DEV PROFILE (GATE 0A-0C ONLY):
+#   This profile is strictly for local point-to-point hardware bring-up and
+#   Gate 0A-0C diagnostics on physical Apple Silicon targets. It MUST NEVER
+#   be enabled, pre-installed, or shipped in public NullG v0.1 images.
+#
+# Render with: gates/tb4-diag/render-tb4-diag.sh
+# Remove with: gates/tb4-diag/teardown-tb4-diag.sh
+
+[Match]
+Name=@DIAG_IFACE@
+
+[Link]
+MTUBytes=@TB4_MTU@
+RequiredForOnline=no
+
+[Network]
+Description=NullG Gate 0A-0C opt-in P2P diagnostic link (dev-only)
+Address=@TB4_LOCAL_IP@/@TB4_PREFIX_LEN@
+DHCP=no
+IPv6AcceptRA=no
+LinkLocalAddressing=no
+LLMNR=no
+MulticastDNS=no
+ConfigureWithoutCarrier=yes
+IPv4Forwarding=no
+IPv6Forwarding=no

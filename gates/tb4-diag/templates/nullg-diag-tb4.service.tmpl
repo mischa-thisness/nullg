@@ -1,0 +1,52 @@
+# NullG v3.2 Appendix A — Opt-In Dedicated PQ Diagnostic sshd Unit
+# Target path on device: /etc/systemd/system/nullg-diag-tb4.service
+#
+# WARNING — STRICTLY OPT-IN DEV PROFILE (GATE 0A-0C ONLY):
+#   Disabled by default and NEVER shipped or enabled in public NullG v0.1 images.
+#   Runs an isolated sshd instance with -f /etc/nullg-diag/sshd_config so stock
+#   sshd.service / sshd.socket remain permanently masked/disabled.
+#
+# Prefer ephemeral single-boot activation (`systemctl start nullg-diag-tb4.service`)
+# unless persisting across Gate 0C reboot-rollback tests. Remove via
+# gates/tb4-diag/teardown-tb4-diag.sh immediately after Gate 0 completes.
+
+[Unit]
+Description=NullG Gate 0A-0C Opt-In TB4/USB4 PQ Diagnostic SSH Daemon (Dev-Only)
+Documentation=file:///usr/share/doc/nullg/APPENDIX_A_TB4_DIAG.md
+After=systemd-networkd.service nftables.service
+Wants=systemd-networkd.service
+Conflicts=sshd.service sshd.socket
+ConditionPathExists=/etc/nullg-diag/sshd_config
+ConditionPathExists=/etc/nullg-diag/sshd_config.d/90-nullg-diag-tb4.conf
+ConditionPathExists=/etc/nullg-diag/authorized_keys
+ConditionPathExists=/etc/nullg-diag/ssh_host_ed25519_key
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+Type=exec
+RuntimeDirectory=nullg-diag-tb4
+RuntimeDirectoryMode=0755
+ExecStartPre=/usr/bin/sshd -t -f /etc/nullg-diag/sshd_config
+ExecStart=/usr/bin/sshd -D -e -f /etc/nullg-diag/sshd_config
+ExecReload=/usr/bin/sshd -t -f /etc/nullg-diag/sshd_config
+ExecReload=/usr/bin/kill -HUP $MAINPID
+KillMode=process
+Restart=on-failure
+RestartSec=3s
+
+# Hardening directives compatible with OpenSSH 10.x (sshd + sshd-session + sshd-auth)
+# and interactive Gate 0A-0C diagnostic sessions (dmesg/journalctl/aurora-diag).
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+ReadOnlyPaths=/etc/nullg-diag
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictRealtime=yes
+
+[Install]
+# NEVER enable in public v0.1 images; opt-in dev bring-up only.
+WantedBy=multi-user.target

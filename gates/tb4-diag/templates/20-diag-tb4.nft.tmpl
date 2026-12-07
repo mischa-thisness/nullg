@@ -1,0 +1,41 @@
+#!/usr/sbin/nft -f
+# NullG v3.2 Appendix A — Opt-In DiagTb4 nftables Drop-In (Gate 0A-0C DEV-ONLY)
+# Target path on device: /etc/nftables.d/20-diag-tb4.nft
+#
+# WARNING — STRICTLY OPT-IN DEV PROFILE (GATE 0A-0C ONLY):
+#   This ruleset drop-in is strictly for local point-to-point Gate 0A-0C
+#   bring-up diagnostics. Public NullG v0.1 images compile /etc/nftables.conf
+#   via Lean-verified net-policy-core with strict input drop and ZERO SSH rules.
+#
+# Compatibility:
+#   - Top-level include from a default-deny /etc/nftables.conf defining
+#     `table inet nullg_filter` (with `include "/etc/nftables.d/*.nft"` after
+#     base loopback/established rules and no preceding terminal drop rule).
+#   - Standalone validation (`nft -c -f`) and early Gate 0A standalone load
+#     before net-policy-core is built in Step 3.
+#
+# Security contract:
+#   - Default-deny (`policy drop`) on both `input` and `forward` across IPv4 & IPv6.
+#   - Single explicitly scoped IPv4 TCP ingress exception on @DIAG_IFACE@ from
+#     pinned @TB4_PEER_IP@ to @TB4_LOCAL_IP@:@DIAG_PORT@.
+#   - All Wi-Fi, LAN, IPv6, ICMP echo, UDP, and non-peer traffic is dropped.
+
+table inet nullg_filter {
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        ct state invalid drop
+        ct state established,related accept
+        iifname "lo" accept
+
+        iifname "@DIAG_IFACE@" ip saddr @TB4_PEER_IP@ ip daddr @TB4_LOCAL_IP@ tcp dport @DIAG_PORT@ ct state new counter accept comment "nullg-diag-tb4: dev-only Gate 0A-0C"
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+    }
+
+    chain output {
+        type filter hook output priority filter; policy accept;
+    }
+}
