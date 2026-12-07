@@ -5,24 +5,26 @@
 
 ---
 
-## Gate 0 — Physical `j516s` Hardware Positive Control & Confinement Proofs (Days 1–5)
+## Gate 0 — Physical `j516s` Hardware Positive Control & Confinement Proofs (Days 1–5) — **PASSED (`2026-12-07`)**
 
-- [ ] **Gate 0A (48h Physical `j516s` Positive Control)**
-  - Reversible Aurora Limine + `linux-aurora 7.3.0` (native 16K pages — **never** `userpages 4k`) + `greetd` + stock **`niri`** + `oo7-daemon` + `zram` + `systemd-oomd`
-  - Launch **`Antigravity v2.38.0`** (`Electron/44.9.1`, `Chrome/152`, `--ozone-platform=wayland --password-store=gnome-libsecret`, zero XWayland, zero `--no-sandbox`) + ALARM **`chromium`** + `alacritty` + `agy` CLI + headless `op`
-  - Verify `3456x2234@120Hz` ProMotion at exact `scale=2`, browser OAuth (`antigravity://` + `xdg-desktop-portal`) reboot persistence, **5 `s2idle` cycles with `0` AGX3/Borealis faults**, and capture the full **`WAYLAND_DEBUG=1`** protocol trace
-  - *(Opt-in bring-up harness)* Validate Appendix A TB4/USB4 post-quantum SSH (`mlkem768x25519-sha256` on `thunderbolt0`) or USB-C Ethernet / `macvdmtool` fallback
-  - **Kill Switch:** Abort custom distro bring-up if Gate 0A fails within 48h triage
-- [ ] **Gate 0B (Adversarial Confinement Proof)**
-  - Confirm live `/proc/config.gz` matches `aurora_defconfig` (`CONFIG_SECURITY_LANDLOCK=y`, `CONFIG_USER_NS=y`, `CONFIG_ZRAM=m`, `CONFIG_USB4_NET=m`)
-  - Enforce **zero `NOPASSWD`** on root, ESP, updates, boot control, firewall, and snapshots; exclude `paru` from base image
-  - Stand up `_opbroker` (`0600` non-ambient `OP_SERVICE_ACCOUNT_TOKEN`) and Landlock/`bwrap` agent subshell wrapping (stripping `DBUS_SESSION_BUS_ADDRESS`, `NIRI_SOCKET`, Chromium profiles, and `_opbroker`)
-  - Pass full adversarial escape probe suite from inside Antigravity's agent terminal
-  - **Kill Switch:** Block public release permanently if OS-level confinement breaks core IDE workflows
-- [ ] **Gate 0C (LUKS2 + `btrfs-overlayfs` Rollback Proof)**
-  - Engineer and hardware-test a **`btrfs-overlayfs` mkinitcpio hook** preserving `aurora-btrfs-v1` (`rootflags=subvol=root`)
-  - Verify lockstep kernel/initramfs generation pairing (`<= 3` ESP generations, `>= 30%` free ESP headroom) and `/boot/efi` atomic rename or `aurora-ubootvar` post-boot confirmation
-  - Intentionally break a staged update on `j516s` and prove clean fallback into a read-only Snapper snapshot
+> Qualification record: [`docs/gates/GATE_0A_0C_QUALIFICATION_RECORD.md`](docs/gates/GATE_0A_0C_QUALIFICATION_RECORD.md)
+
+- [x] **Gate 0A (48h Physical `j516s` Positive Control)** — **PASSED (`2026-12-07`)**
+  - Reversible Aurora Limine `12.11.3` (`native`, zero `dtb_path`) + `linux-aurora 7.3.0.aurora1-56` (native 16K pages — **zero** `userpages 4k`) + `greetd` + stock **`niri 26.04`** + `oo7-daemon 0.7.1` + `zram` (`8.6G zstd`) + `systemd-oomd`
+  - Launched **`Antigravity v2.38.0`** (`Electron/44.9.1`, `--ozone-platform=wayland --password-store=gnome-libsecret`, zero XWayland, zero `--no-sandbox`) + ALARM **`chromium 158.0.8127.107`** + `alacritty 0.17.0` + `agy 1.5.25` CLI + headless `op 2.43.0`
+  - Verified `3456x2234@120Hz` ProMotion at exact `scale=2`, browser OAuth (`antigravity://` + `xdg-desktop-portal`) reboot persistence via `pam_oo7.so`, **5/5 `s2idle` cycles with `0` AGX3/Borealis faults**, and captured the empirical **27-interface `WAYLAND_DEBUG=client`** protocol trace (`0/3` apps bound `ext_data_control_v1`/`wlr_data_control`)
+  - *(Opt-in bring-up harness)* Validated Appendix A TB4/USB4 post-quantum SSH (`mlkem768x25519-sha256` on `thunderbolt0`, `MTU=62000`, classical downgrade rejected, LAN ingress dropped)
+  - **Kill Switch:** Cleared (passed on physical `j516s`)
+- [x] **Gate 0B (Adversarial Confinement Proof)** — **PASSED (`2026-12-07`)**
+  - Confirmed live `/proc/config.gz` matches `aurora_defconfig` (`CONFIG_SECURITY_LANDLOCK=y`, `CONFIG_USER_NS=y`, `CONFIG_OVERLAY_FS=m`, `CONFIG_ZRAM=m`, `CONFIG_USB4_NET=m`) with `landlock` active in `/sys/kernel/security/lsm`
+  - Enforced **zero `NOPASSWD`** on root, ESP, updates, boot control, firewall, and snapshots (`sudo -n true` fails closed); excluded `paru`/`yay` from base image
+  - Stood up `_opbroker` (`0700`/`0600` non-ambient `OP_SERVICE_ACCOUNT_TOKEN`), `niri` `UMask=0077` (`0700` IPC socket), and `bwrap` agent subshell wrapping (`nullg-agent-shell.sh`)
+  - Passed full **`7/7` (`0` escapes)** adversarial escape probe suite against unlocked `oo7-daemon`, live `NIRI_SOCKET`, signed-in Chromium/Antigravity, `_opbroker`, `/.snapshots`, `/boot/efi`, and `/etc/nftables.conf`
+  - **Kill Switch:** Cleared (zero escapes with online HTTPS `200` DNS intact)
+- [x] **Gate 0C (LUKS2 + `btrfs-overlayfs` Rollback Proof)** — **PASSED (`2026-12-07`)**
+  - Engineered and hardware-tested systemd-native **`btrfs-overlayfs` mkinitcpio hook** (`add_module overlay`) preserving `aurora-btrfs-v1` (`rootflags=subvol=root`) alongside top-level `snapshots` subvolume (`/.snapshots`)
+  - Verified lockstep kernel/initramfs generation pairing, empirical `j516s` 511 MiB ESP byte budget (`230 MiB` fixed firmware baseline, `58 MiB`/gen, `31.9% >= 30%` free post-restore), and hybrid atomic `/boot/efi/limine.conf` rename + `aurora-limine-oneshot` (`ESP/ubootefi.var` CRC32 valid)
+  - Intentionally broke a staged update (`G2-broken` 4 KiB corrupt `initramfs.img` + `panic=3`) on physical `j516s` and proved **hands-off automatic fallback** into RO Snapper snapshot `#1` via `btrfs-overlayfs` (`0` failed systemd units), then cleanly restored Normal RW boot (`mode=normal-rw`)
 
 ---
 

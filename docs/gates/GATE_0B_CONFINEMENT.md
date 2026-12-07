@@ -166,8 +166,9 @@ sudo visudo -cf /etc/sudoers.d/10-nullg-sudoers
 pacman -Q paru 2>/dev/null && sudo pacman -Rns paru || true
 
 # 3. Provision _opbroker isolation perimeter (pre-Rust Gate 0B validation)
+sudo groupadd --system _opbroker || true
 sudo groupadd --system nullg-opbroker || true
-sudo useradd --system --no-create-home --shell /usr/bin/nologin -g nullg-opbroker _opbroker || true
+sudo useradd --system --no-create-home --shell /usr/bin/nologin -g _opbroker _opbroker || true
 sudo install -d -m0700 -o _opbroker -g _opbroker /etc/nullg-opbroker
 # Place a Gate 0B test sentinel (or real token) strictly 0600 _opbroker:_opbroker:
 printf 'nullg-gate0b-sentinel-token\n' | sudo tee /etc/nullg-opbroker/service-token >/dev/null
