@@ -1,0 +1,26 @@
+# Build artifacts & local staging
+out/
+build/
+tmp/
+*.tar.zst
+*.tar.gz
+*.img
+*.img.zst
+*.efi
+*.sig
+*.asc.local
+
+# Private signing keys & device calibration (NEVER commit)
+*.key
+*.pem
+*.sec
+keys/*.priv
+keys/*.secret
+firmware-extracted/
+
+# Python & OS noise
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+Thumbs.db

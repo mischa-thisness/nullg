@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <radialGradient id="bg-nullg" cx="50%" cy="48%" r="54%">
+      <stop offset="0%" stop-color="#A855F7" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#6D28D9" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim-nullg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E9D5FF" stop-opacity="0.72"/>
+      <stop offset="35%" stop-color="#A855F7" stop-opacity="0.40"/>
+      <stop offset="70%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#A855F7" stop-opacity="0.52"/>
+    </linearGradient>
+    <filter id="glow-nullg" x="-45%" y="-45%" width="190%" height="190%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="2.4" result="b1"/>
+      <feGaussianBlur in="SourceGraphic" stdDeviation="6.2" result="b2"/>
+      <feMerge>
+        <feMergeNode in="b2"/>
+        <feMergeNode in="b1"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    
+  </defs>
+  <!-- True OLED black squircle -->
+  <rect x="3" y="3" width="122" height="122" rx="28" fill="#000000"/>
+  <rect x="3" y="3" width="122" height="122" rx="28" fill="url(#bg-nullg)"/>
+  <!-- Luminous specular hairline rim -->
+  <rect x="3.75" y="3.75" width="120.5" height="120.5" rx="27.25" stroke="url(#rim-nullg)" stroke-width="1.5"/>
+  <!-- Subtle dark inner optical bezel -->
+  <rect x="9" y="9" width="110" height="110" rx="22" stroke="#FFFFFF" stroke-opacity="0.05" stroke-width="1"/>
+  <path d="M 32 45 Q 64 16 96 45" stroke="#00E5FF" stroke-width="2.2" stroke-linecap="round" opacity="0.65" filter="url(#glow-nullg)"/><circle cx="82" cy="46" r="3.2" fill="#FF5E1A"/>
+  <!-- Stage 1: Saturated neon gas halo + glow -->
+  <g stroke="#A855F7" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow-nullg)">
+    <polygon points="64,22 100,43 100,85 64,106 28,85 28,43" stroke-width="4.8"/><circle cx="64" cy="64" r="18" stroke-width="4.8"/><line x1="46" y1="82" x2="82" y2="46" stroke-width="4.8"/>
+  </g>
+  <!-- Stage 2: White-hot inner neon filament core -->
+  <g stroke="#E9D5FF" stroke-linecap="round" stroke-linejoin="round" opacity="0.88">
+    <polygon points="64,22 100,43 100,85 64,106 28,85 28,43" stroke-width="1.75"/><circle cx="64" cy="64" r="18" stroke-width="1.75"/><line x1="46" y1="82" x2="82" y2="46" stroke-width="1.75"/>
+  </g>
+</svg>
