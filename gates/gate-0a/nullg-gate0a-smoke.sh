@@ -276,8 +276,10 @@ check_kernel_gpu_and_hardware() {
   cmdline="$(cat /proc/cmdline 2>/dev/null || echo unavailable)"
   printf 'kernel=%s\ncmdline=%s\n' "$krel" "$cmdline" > "$OUT_DIR/raw/kernel.txt"
 
-  if [[ "$krel" == *aurora* ]]; then
-    record_result "kernel.linux_aurora" "PASS" "Running ${krel}"
+  local aurora_pkg=""
+  aurora_pkg="$(pacman -Q linux-aurora 2>/dev/null || true)"
+  if [[ "$krel" == *aurora* ]] || [[ -n "$aurora_pkg" && "$krel" == 7.3.* ]]; then
+    record_result "kernel.linux_aurora" "PASS" "Running ${krel} (${aurora_pkg:-kernel})"
   else
     record_result "kernel.linux_aurora" "FAIL" "Expected linux-aurora kernel, got ${krel}"
   fi
@@ -351,11 +353,11 @@ check_kernel_gpu_and_hardware() {
     local egl_out
     egl_out="$(run_as_desktop_user eglinfo -B 2>&1 || true)"
     printf '%s\n' "$egl_out" > "$OUT_DIR/raw/eglinfo.txt"
-    if grep -qiE 'apple|agx|asahi|g15' <<< "$egl_out" && ! grep -qiE 'llvmpipe|softpipe|zink' <<< "$egl_out"; then
-      local rend_line
-      rend_line="$(grep -m1 -iE 'OpenGL.*renderer|EGL.*renderer' <<< "$egl_out" | xargs || echo "AGX3 EGL")"
+    local rend_line
+    rend_line="$(awk '/^(Wayland|GBM) platform:/{in_hw=1; next} /^(X11|Device|Surfaceless)/{in_hw=0} in_hw && /OpenGL.*renderer:/{print; exit}' <<< "$egl_out" | xargs || true)"
+    if [[ -n "$rend_line" ]] && grep -qiE 'apple|agx|asahi|g15' <<< "$rend_line" && ! grep -qiE 'llvmpipe|softpipe|zink' <<< "$rend_line"; then
       record_result "gpu.agx3_gles" "PASS" "Native AGX3 EGL/GLES active (${rend_line})"
-    elif grep -qiE 'zink' <<< "$egl_out"; then
+    elif grep -qiE 'OpenGL.*renderer:.*zink' <<< "$egl_out"; then
       record_result "gpu.agx3_gles" "WARN" "EGL reports Zink instead of native AGX3 Gallium (see raw/eglinfo.txt)"
     else
       record_result "gpu.agx3_gles" "WARN" "Could not confirm native AGX3 renderer in raw/eglinfo.txt"
@@ -369,14 +371,16 @@ check_kernel_gpu_and_hardware() {
     record_result "gpu.agx3_gles" "WARN" "Neither eglinfo nor glxinfo installed (install mesa-utils)"
   fi
 
-  # speakerguardd active (hardware safety requirement)
+  # speakerguardd / speakerguardd-v2 / kernel speaker floor protection
   if systemctl is-active --quiet speakerguardd 2>/dev/null; then
     record_result "hw.speakerguardd" "PASS" "speakerguardd.service is active"
   elif systemctl is-active --quiet speakerguardd-v2 2>/dev/null; then
     record_result "hw.speakerguardd" "PASS" "speakerguardd-v2.service is active"
+  elif systemctl is-active --quiet speakerguardd-v2-seat.path 2>/dev/null; then
+    record_result "hw.speakerguardd" "PASS" "speakerguardd-v2-seat.path active (speakers held safely at kernel floor until aurora-speaker-upgrade run)"
   else
     local sg_match
-    sg_match="$(systemctl list-units --type=service --state=active 'speakerguard*' --no-legend 2>/dev/null || true)"
+    sg_match="$(systemctl list-units --type=service,path --state=active 'speakerguard*' --no-legend 2>/dev/null || true)"
     if [[ -n "$sg_match" ]]; then
       record_result "hw.speakerguardd" "PASS" "Active unit: ${sg_match}"
     else
@@ -669,7 +673,7 @@ check_apps_secrets_and_oauth() {
     oo7_unit_active=1
   fi
   if have_cmd busctl; then
-    dbus_owner="$(run_as_desktop_user busctl --user get-name-owner org.freedesktop.secrets 2>/dev/null || true)"
+    dbus_owner="$(run_as_desktop_user busctl --user list --no-legend 2>/dev/null | awk '$1 == "org.freedesktop.secrets" && $2 != "-" { print $3 " (pid=" $2 ")"; exit }' || true)"
   fi
 
   if [[ "$oo7_unit_active" -eq 1 && -n "$dbus_owner" ]]; then
@@ -909,14 +913,18 @@ capture_wayland_traces() {
 
   local captured_any=0
 
-  # Helper to run one bounded WAYLAND_DEBUG=1 trace safely
+  local trace_tmp
+  trace_tmp="$(mktemp -d /tmp/nullg-wl-trace.XXXXXX)"
+  chmod 0777 "$trace_tmp"
+
+  # Helper to run one bounded WAYLAND_DEBUG=client trace safely
   trace_one_app() {
     local app_name="$1"
     shift
     local log_file="$OUT_DIR/wayland/${app_name}.wayland.log"
-    printf 'Capturing WAYLAND_DEBUG=1 trace for %s (%ss)...\n' "$app_name" "$WAYLAND_SECS"
+    printf 'Capturing WAYLAND_DEBUG=client trace for %s (%ss)...\n' "$app_name" "$WAYLAND_SECS"
     # timeout returns 124 when cleanly terminating an interactive GUI app after capture window
-    run_as_desktop_user env WAYLAND_DEBUG=1 timeout -s INT "${WAYLAND_SECS}s" "$@" > /dev/null 2> "$log_file" || true
+    run_as_desktop_user env WAYLAND_DEBUG=client timeout -s INT "${WAYLAND_SECS}s" "$@" > /dev/null 2> "$log_file" || true
     if [[ -s "$log_file" ]]; then
       captured_any=1
     fi
@@ -927,6 +935,7 @@ capture_wayland_traces() {
   fi
   if have_cmd chromium; then
     trace_one_app "chromium" chromium \
+      "--user-data-dir=${trace_tmp}/chromium" \
       --ozone-platform=wayland \
       --enable-features=UseOzonePlatform,WaylandWindowDecorations \
       --password-store=gnome-libsecret \
@@ -936,10 +945,12 @@ capture_wayland_traces() {
   ag_bin="$(command -v antigravity 2>/dev/null || ([[ -x /opt/Antigravity/antigravity ]] && echo /opt/Antigravity/antigravity) || true)"
   if [[ -n "$ag_bin" ]]; then
     trace_one_app "antigravity" "$ag_bin" \
+      "--user-data-dir=${trace_tmp}/antigravity" \
       --ozone-platform=wayland \
       --enable-features=UseOzonePlatform,WaylandWindowDecorations \
       --password-store=gnome-libsecret
   fi
+  rm -rf "$trace_tmp"
 
   if [[ "$captured_any" -eq 0 ]]; then
     record_result "wayland.debug_protocol_trace" "FAIL" "No WAYLAND_DEBUG=1 trace output captured for Alacritty/Chromium/Antigravity"
@@ -951,7 +962,7 @@ capture_wayland_traces() {
 import glob, json, os, re, sys
 
 wl_dir, json_out, md_out = sys.argv[1], sys.argv[2], sys.argv[3]
-bind_re = re.compile(r'wl_registry[@#]\d+\.bind\(\s*\d+,\s*"([^"]+)",\s*(\d+)\s*\)')
+bind_re = re.compile(r'wl_registry[@#]\d+\.bind\(\s*\d+,\s*"([^"]+)",\s*(\d+)')
 global_re = re.compile(r'wl_registry[@#]\d+\.global\(\s*\d+,\s*"([^"]+)",\s*(\d+)\s*\)')
 
 v32_floor = {

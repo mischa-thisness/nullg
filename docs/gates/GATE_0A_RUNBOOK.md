@@ -288,9 +288,10 @@ sudo install -Dm644 gates/gate-0a/niri-oomd.conf /etc/systemd/system/greetd.serv
    session    include      system-local-login
    -session   optional     pam_oo7.so auto_start
    ```
-4. Enable `greetd.service` (system) and `oo7-daemon.service` + `oo7-portal.service` + `xdg-desktop-portal.service` (user):
+4. Enable `greetd.service` (system), switch default boot target to `graphical.target` (since `arch-minimal` defaults to `multi-user.target`), and enable user `oo7-daemon.service` + `oo7-portal.service` + `xdg-desktop-portal.service`:
    ```bash
    sudo systemctl enable greetd.service
+   sudo systemctl set-default graphical.target
    systemctl --user enable oo7-daemon.service oo7-portal.service xdg-desktop-portal.service
    ```
 5. Configure `xdg-desktop-portal` backend preference (`~/.config/xdg-desktop-portal/niri-portals.conf`):
@@ -362,14 +363,7 @@ Create `~/.config/chromium-flags.conf` (zero `--no-sandbox`, zero XWayland):
 
 3. **Install `agy` CLI (`linux_arm64`):**
    ```bash
-   mkdir -p ~/.local/bin
-   WORKDIR="$(mktemp -d)"
-   curl -fSL \
-     "https://github.com/google-antigravity/antigravity-cli/releases/latest/download/agy_cli_linux_arm64.tar.gz" \
-     -o "$WORKDIR/agy_cli_linux_arm64.tar.gz"
-   tar -xzf "$WORKDIR/agy_cli_linux_arm64.tar.gz" -C "$WORKDIR"
-   install -Dm755 "$WORKDIR/agy" ~/.local/bin/agy
-   rm -rf "$WORKDIR"
+   curl -fsSL https://antigravity.google/cli/install.sh | bash
    ~/.local/bin/agy --version
    ```
 
