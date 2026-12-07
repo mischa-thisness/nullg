@@ -1,0 +1,93 @@
+#!/usr/bin/ash
+# SPDX-License-Identifier: MIT
+# NullG v3.2 Gate 0C — Legacy Busybox mkinitcpio Hook Fallback: btrfs-overlayfs
+# Install to: /usr/lib/initcpio/hooks/btrfs-overlayfs
+#
+# IMPORTANT UPSTREAM NOTE:
+#   Upstream alarm-aurora (/etc/mkinitcpio.conf.d/90-aurora.conf) uses the
+#   'systemd' initramfs hook, NOT busybox 'udev'. Under 'systemd', mkinitcpio
+#   does NOT execute run_latehook() scripts in /usr/lib/initcpio/hooks/.
+#   On Aurora ALARM systems, /usr/lib/initcpio/install/btrfs-overlayfs installs
+#   the systemd-native unit (/usr/lib/nullg/initrd/nullg-btrfs-overlayfs.service)
+#   instead. This busybox hook exists strictly as a compatibility fallback for
+#   non-systemd custom busybox initrds.
+
+run_latehook() {
+  local sysroot="/new_root"
+  local state_dir="/run/nullg-overlayfs"
+  local rw_dir="$state_dir/rw"
+  local tmpfs_size="25%"
+  local override="auto"
+  local token val
+
+  if [ -r /proc/cmdline ]; then
+    for token in $(cat /proc/cmdline); do
+      case "$token" in
+        nullg.overlayfs=off|nullg.overlayfs=0) override="off" ;;
+        nullg.overlayfs=force|nullg.overlayfs=1) override="force" ;;
+        nullg.overlayfs.size=*)
+          val="${token#nullg.overlayfs.size=}"
+          case "$val" in
+            *[!0-9%KkMmGg]*|"") ;;
+            *) tmpfs_size="$val" ;;
+          esac
+          ;;
+      esac
+    done
+  fi
+
+  [ "$override" = "off" ] && return 0
+
+  local fstype source opts subvol
+  fstype="$(findmnt -n -o FSTYPE "$sysroot" 2>/dev/null | tail -n 1)"
+  [ "$fstype" = "btrfs" ] || return 0
+
+  local prop_ro="ro=false"
+  local is_ro=0
+  if command -v btrfs >/dev/null 2>&1; then
+    prop_ro="$(btrfs property get -ts "$sysroot" ro 2>/dev/null || echo 'ro=unknown')"
+    case "$prop_ro" in
+      *ro=true*) is_ro=1 ;;
+    esac
+  fi
+
+  if [ "$is_ro" -eq 0 ] && [ "$override" != "force" ]; then
+    return 0
+  fi
+
+  source="$(findmnt -n -o SOURCE "$sysroot" 2>/dev/null | tail -n 1)"
+  opts="$(findmnt -n -o OPTIONS "$sysroot" 2>/dev/null | tail -n 1)"
+  subvol="$(printf '%s' "$opts" | tr ',' '\n' | sed -n 's#^subvol=/*\(.*\)$#\1#p' | tail -n 1)"
+
+  modprobe overlay 2>/dev/null || true
+  mkdir -p "$rw_dir"
+  mount -t tmpfs -o "size=${tmpfs_size},mode=0755" tmpfs "$rw_dir" || return 1
+  mkdir -p "$rw_dir/upper" "$rw_dir/work"
+
+  if ! mount -t overlay overlay \
+      -o "lowerdir=${sysroot},upperdir=${rw_dir}/upper,workdir=${rw_dir}/work" \
+      "$sysroot"; then
+    umount "$rw_dir" 2>/dev/null || true
+    return 1
+  fi
+  umount "$rw_dir" 2>/dev/null || true
+  rmdir "$rw_dir" 2>/dev/null || true
+
+  if [ -f "$sysroot/etc/fstab" ]; then
+    awk '
+      $0 ~ /^[[:space:]]*#/ || NF < 2 { print; next }
+      $2 == "/" { print "# [nullg-btrfs-overlayfs ephemeral rollback] " $0; next }
+      { print }
+    ' "$sysroot/etc/fstab" > "$sysroot/etc/fstab.nullg-tmp" &&
+      mv -f "$sysroot/etc/fstab.nullg-tmp" "$sysroot/etc/fstab"
+  fi
+
+  mkdir -p "$state_dir"
+  cat > "$state_dir/state" <<EOF
+mode=rollback-overlay
+lower_source=$source
+lower_subvol=$subvol
+lower_ro=true
+tmpfs_size=$tmpfs_size
+EOF
+}

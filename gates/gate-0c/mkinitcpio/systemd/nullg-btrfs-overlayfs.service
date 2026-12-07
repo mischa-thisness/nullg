@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT
+# NullG v3.2 Gate 0C — Systemd Initrd Unit for Read-Only Btrfs Snapshot OverlayFS
+# Install to: /usr/lib/nullg/initrd/nullg-btrfs-overlayfs.service
+# Packed into initramfs at: /usr/lib/systemd/system/nullg-btrfs-overlayfs.service
+#
+# Runs strictly after aurora-initrd-root.service unlocks LUKS2 and sysroot.mount
+# mounts the Btrfs root subvolume, and strictly before initrd-parse-etc.service
+# and initrd-root-fs.target transition into switch-root.
+#
+# On normal RW boots (subvol=root, btrfs property ro=false), exits 0 immediately
+# without altering /sysroot.
+
+[Unit]
+Description=NullG Btrfs Read-Only Snapshot OverlayFS (initrd)
+Documentation=https://github.com/mischa-thisness/nullg-aurora/blob/main/docs/gates/GATE_0C_ROLLBACK.md
+DefaultDependencies=no
+AssertPathExists=/etc/initrd-release
+Requires=sysroot.mount
+After=sysroot.mount
+Before=initrd-root-fs.target initrd-parse-etc.service initrd-fs.target initrd-switch-root.service
+Before=shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/nullg/initrd/nullg-btrfs-overlayfs
+StandardOutput=journal+console
+StandardError=journal+console

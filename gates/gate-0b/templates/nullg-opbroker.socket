@@ -1,0 +1,26 @@
+# NullG v3.2 _opbroker Unix Domain Socket Unit Template
+# Install to: /etc/systemd/system/nullg-opbroker.socket
+#
+# Isolates 1Password service-account mediation behind a dedicated system user
+# (_opbroker) and group-gated socket (/run/nullg-opbroker/broker.sock).
+# Confined agent subshells (nullg-agent-shell.sh) tmpfs-mask /run/nullg-opbroker
+# so the socket is completely unreachable from agent commands.
+
+[Unit]
+Description=NullG 1Password Secret Broker Socket (_opbroker)
+Documentation=https://github.com/mischa-thisness/nullg-aurora/blob/main/docs/gates/GATE_0B_CONFINEMENT.md
+
+[Socket]
+ListenStream=/run/nullg-opbroker/broker.sock
+RuntimeDirectory=nullg-opbroker
+RuntimeDirectoryMode=0750
+SocketUser=_opbroker
+SocketGroup=nullg-opbroker
+SocketMode=0660
+DirectoryMode=0750
+PassCredentials=yes
+RemoveOnStop=yes
+Backlog=16
+
+[Install]
+WantedBy=sockets.target

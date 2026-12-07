@@ -1,0 +1,73 @@
+# NullG v3.2 _opbroker Hardened Systemd Service Unit Template
+# Install to: /etc/systemd/system/nullg-opbroker.service
+#
+# Pre-requisites:
+#   - System user/group: _opbroker (dedicated; NOT in wheel)
+#   - Caller group: nullg-opbroker (for authorized non-sandboxed desktop helpers)
+#   - Token file: /etc/nullg-opbroker/service-token (mode 0600, _opbroker:_opbroker)
+#   - Allowlist:  /etc/nullg-opbroker/allowlist.toml (mode 0644, root:root)
+#
+# Gate 0B uses this hardened unit layout to validate systemd credential and
+# filesystem isolation before Phase 0 ships the stable-Rust nullg-opbroker binary
+# (/usr/lib/nullg/nullg-opbroker).
+
+[Unit]
+Description=NullG 1Password Secret Broker Daemon (_opbroker)
+Documentation=https://github.com/mischa-thisness/nullg-aurora/blob/main/docs/gates/GATE_0B_CONFINEMENT.md
+Requires=nullg-opbroker.socket
+After=network-online.target nullg-opbroker.socket
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=_opbroker
+Group=_opbroker
+RuntimeDirectory=nullg-opbroker
+RuntimeDirectoryMode=0750
+
+# Load 0600 token exclusively through systemd's private credential mount
+# ($CREDENTIALS_DIRECTORY/op_token) — NEVER via ambient environment variables.
+LoadCredential=op_token:/etc/nullg-opbroker/service-token
+
+# Phase 0 stable-Rust binary (replace with a fail-closed stub during Gate 0B
+# perimeter testing if nullg-opbroker is not yet packaged):
+ExecStart=/usr/lib/nullg/nullg-opbroker \
+  --socket-activation \
+  --token-file=${CREDENTIALS_DIRECTORY}/op_token \
+  --allowlist=/etc/nullg-opbroker/allowlist.toml
+
+Restart=on-failure
+RestartSec=2s
+UMask=0077
+
+# Strict systemd sandbox hardening
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateUsers=no
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @reboot @swap @module @raw-io @debug
+ReadOnlyPaths=/etc/nullg-opbroker/allowlist.toml
+InaccessiblePaths=/boot /boot/efi /.snapshots /home /root /etc/sudoers.d
+
+[Install]
+Also=nullg-opbroker.socket
