@@ -1,0 +1,132 @@
+// NullG Aurora v3.2 — Gate 0A Minimal Stock niri Configuration
+// Target hardware: Mac15,7 (j516s, 16" MacBook Pro M3 Pro, G15S, 18 GB RAM)
+// Governance: Executive Council CNL-20261207-A518 (Gate 0A 48h Positive Control)
+//
+// Install path: ~/.config/niri/config.kdl
+// Notes:
+//   - Locks internal eDP-1 to native 3456x2234@120.000 Hz with exact integer scale 2.
+//   - Disables xwayland-satellite completely (zero X11 socket, zero DISPLAY).
+//   - Launches zero ambient clipboard managers (no ext_data_control_v1 / wlr_data_control).
+//   - Uses native 16K pages and Wayland Ozone flags for Antigravity and Chromium
+//     (zero --no-sandbox, zero userpages 4k wrapping).
+
+output "eDP-1" {
+    mode "3456x2234@120.000"
+    scale 2
+    focus-at-startup
+}
+
+// Pure Wayland invariant: never create X11 sockets or set DISPLAY.
+xwayland-satellite {
+    off
+}
+
+prefer-no-csd
+
+hotkey-overlay {
+    skip-at-startup
+}
+
+screenshot-path "~/Pictures/Screenshots/gate0a-%Y%m%d-%H%M%S.png"
+
+input {
+    keyboard {
+        xkb {
+            // Inherits system locale1 layout by default.
+        }
+    }
+
+    touchpad {
+        tap
+        natural-scroll
+        dwt
+    }
+}
+
+layout {
+    gaps 6
+    center-focused-column "never"
+
+    preset-column-widths {
+        proportion 0.5
+        proportion 0.66667
+        proportion 1.0
+    }
+
+    default-column-width {
+        proportion 0.5
+    }
+
+    focus-ring {
+        width 2
+        active-color "#00e5ff"
+        inactive-color "#33333d"
+    }
+
+    border {
+        off
+    }
+}
+
+animations {
+    // Keep animations lightweight during Gate 0A 120Hz frame-pacing verification.
+    slowdown 0.5
+}
+
+binds {
+    // Gate 0A core application launches (native 16K, pure Wayland Ozone, zero --no-sandbox)
+    Mod+T hotkey-overlay-title="Terminal (Alacritty)" {
+        spawn "alacritty"
+    }
+    Mod+A hotkey-overlay-title="Antigravity (Wayland Ozone)" {
+        spawn "antigravity" "--ozone-platform=wayland" "--enable-features=UseOzonePlatform,WaylandWindowDecorations" "--password-store=gnome-libsecret"
+    }
+    Mod+B hotkey-overlay-title="Chromium (Wayland Ozone)" {
+        spawn "chromium" "--ozone-platform=wayland" "--enable-features=UseOzonePlatform,WaylandWindowDecorations" "--password-store=gnome-libsecret"
+    }
+
+    // Window & column controls
+    Mod+Q repeat=false { close-window; }
+    Mod+F { maximize-column; }
+    Mod+Shift+F { fullscreen-window; }
+    Mod+R { switch-preset-column-width; }
+    Mod+C { center-column; }
+
+    // Focus movement
+    Mod+Left  { focus-column-left; }
+    Mod+Right { focus-column-right; }
+    Mod+Down  { focus-window-down; }
+    Mod+Up    { focus-window-up; }
+    Mod+H     { focus-column-left; }
+    Mod+L     { focus-column-right; }
+    Mod+J     { focus-window-down; }
+    Mod+K     { focus-window-up; }
+
+    // Move columns/windows
+    Mod+Shift+Left  { move-column-left; }
+    Mod+Shift+Right { move-column-right; }
+    Mod+Shift+Down  { move-window-down; }
+    Mod+Shift+Up    { move-window-up; }
+
+    // Workspaces
+    Mod+1 { focus-workspace 1; }
+    Mod+2 { focus-workspace 2; }
+    Mod+3 { focus-workspace 3; }
+    Mod+4 { focus-workspace 4; }
+    Mod+Shift+1 { move-column-to-workspace 1; }
+    Mod+Shift+2 { move-column-to-workspace 2; }
+    Mod+Shift+3 { move-column-to-workspace 3; }
+    Mod+Shift+4 { move-column-to-workspace 4; }
+
+    // Hardware keys (non-destructive backlight and audio via speakerguardd-protected sink)
+    XF86MonBrightnessUp   allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "+5%"; }
+    XF86MonBrightnessDown allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "5%-"; }
+    XF86AudioRaiseVolume  allow-when-locked=true { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.05+ -l 1.0"; }
+    XF86AudioLowerVolume  allow-when-locked=true { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.05-"; }
+    XF86AudioMute         allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"; }
+    XF86AudioMicMute      allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"; }
+
+    // Help & session exit
+    Mod+Shift+Slash { show-hotkey-overlay; }
+    Mod+Shift+E { quit; }
+}
