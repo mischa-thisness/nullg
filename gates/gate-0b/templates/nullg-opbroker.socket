@@ -8,7 +8,7 @@
 
 [Unit]
 Description=NullG 1Password Secret Broker Socket (_opbroker)
-Documentation=https://github.com/mischa-thisness/nullg-aurora/blob/main/docs/gates/GATE_0B_CONFINEMENT.md
+Documentation=https://github.com/mischa-thisness/nullg/blob/main/docs/gates/GATE_0B_CONFINEMENT.md
 
 [Socket]
 ListenStream=/run/nullg-opbroker/broker.sock

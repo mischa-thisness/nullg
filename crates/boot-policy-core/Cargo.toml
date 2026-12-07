@@ -1,0 +1,9 @@
+[package]
+name = "boot-policy-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency no_std boot generation, rollback monotonicity, and dynamic ESP quota policy core for NullG v3.2"
+
+[features]
+aeneas = []

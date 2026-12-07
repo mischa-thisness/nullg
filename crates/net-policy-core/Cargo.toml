@@ -1,0 +1,9 @@
+[package]
+name = "net-policy-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency no_std canonical default-deny nftables AST compiler and packet-filter semantics for NullG v3.2"
+
+[features]
+aeneas = []

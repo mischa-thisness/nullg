@@ -1,0 +1,285 @@
+import NullgVerify.PolicyAudit
+
+/-!
+# NullgVerify.Main — `nullg-verify` Frozen Lean 4 Static Gatekeeper CLI
+
+Pure Lean 4 executable (zero external tools required; includes pure FIPS 180-4 SHA-256).
+
+Usage:
+  nullg-verify --check-soc <soc>
+  nullg-verify --check-sudoers <file>
+  nullg-verify --check-pacman <file>
+  nullg-verify --check-btrfs-layout <file>
+  nullg-verify --check-systemd-units <file>
+  nullg-verify --check-spec-pins <pins-file> --root <repo-root>
+  nullg-verify --self-test
+-/
+
+open NullgVerify.PolicyAudit
+
+/-! ## Pure Lean 4 FIPS 180-4 SHA-256 -/
+
+private def sha256K : Array UInt32 := #[
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+]
+
+private def rotr32 (x : UInt32) (n : UInt32) : UInt32 :=
+  (x >>> n) ||| (x <<< (32 - n))
+
+private def padSha256Message (msg : ByteArray) : ByteArray := Id.run do
+  let bitLen : UInt64 := msg.size.toUInt64 * 8
+  let rem := (msg.size + 1) % 64
+  let zeroCount := if rem <= 56 then 56 - rem else 120 - rem
+  let mut out := ByteArray.emptyWithCapacity (msg.size + 1 + zeroCount + 8)
+  out := out.append msg
+  out := out.push 0x80
+  for _ in [0:zeroCount] do
+    out := out.push 0x00
+  for i in [0:8] do
+    let shift : UInt64 := ((7 - i) * 8).toUInt64
+    out := out.push ((bitLen >>> shift).toUInt8)
+  return out
+
+private def readBE32 (bs : ByteArray) (off : Nat) : UInt32 :=
+  let b0 := (bs.get! off).toUInt32
+  let b1 := (bs.get! (off + 1)).toUInt32
+  let b2 := (bs.get! (off + 2)).toUInt32
+  let b3 := (bs.get! (off + 3)).toUInt32
+  (b0 <<< 24) ||| (b1 <<< 16) ||| (b2 <<< 8) ||| b3
+
+private def hexNibble (n : UInt32) : Char :=
+  let v := n &&& 0xF
+  if v < 10 then Char.ofNat ('0'.toNat + v.toNat)
+  else Char.ofNat ('a'.toNat + (v.toNat - 10))
+
+private def wordToHex (w : UInt32) : String := Id.run do
+  let mut chars : List Char := []
+  for i in [0:8] do
+    let shift : UInt32 := ((7 - i) * 4).toUInt32
+    chars := chars ++ [hexNibble (w >>> shift)]
+  return String.ofList chars
+
+def sha256Hex (msg : ByteArray) : String := Id.run do
+  let padded := padSha256Message msg
+  let mut h0 : UInt32 := 0x6a09e667
+  let mut h1 : UInt32 := 0xbb67ae85
+  let mut h2 : UInt32 := 0x3c6ef372
+  let mut h3 : UInt32 := 0xa54ff53a
+  let mut h4 : UInt32 := 0x510e527f
+  let mut h5 : UInt32 := 0x9b05688c
+  let mut h6 : UInt32 := 0x1f83d9ab
+  let mut h7 : UInt32 := 0x5be0cd19
+
+  let numBlocks := padded.size / 64
+  for blk in [0:numBlocks] do
+    let base := blk * 64
+    let mut w : Array UInt32 := Array.replicate 64 0
+    for i in [0:16] do
+      w := w.set! i (readBE32 padded (base + i * 4))
+    for i in [16:64] do
+      let w15 := w[i - 15]!
+      let w2 := w[i - 2]!
+      let s0 := (rotr32 w15 7) ^^^ (rotr32 w15 18) ^^^ (w15 >>> 3)
+      let s1 := (rotr32 w2 17) ^^^ (rotr32 w2 19) ^^^ (w2 >>> 10)
+      w := w.set! i (w[i - 16]! + s0 + w[i - 7]! + s1)
+
+    let mut a := h0
+    let mut b := h1
+    let mut c := h2
+    let mut d := h3
+    let mut e := h4
+    let mut f := h5
+    let mut g := h6
+    let mut h := h7
+
+    for i in [0:64] do
+      let s1 := (rotr32 e 6) ^^^ (rotr32 e 11) ^^^ (rotr32 e 25)
+      let ch := (e &&& f) ^^^ ((~~~e) &&& g)
+      let temp1 := h + s1 + ch + sha256K[i]! + w[i]!
+      let s0 := (rotr32 a 2) ^^^ (rotr32 a 13) ^^^ (rotr32 a 22)
+      let maj := (a &&& b) ^^^ (a &&& c) ^^^ (b &&& c)
+      let temp2 := s0 + maj
+
+      h := g
+      g := f
+      f := e
+      e := d + temp1
+      d := c
+      c := b
+      b := a
+      a := temp1 + temp2
+
+    h0 := h0 + a
+    h1 := h1 + b
+    h2 := h2 + c
+    h3 := h3 + d
+    h4 := h4 + e
+    h5 := h5 + f
+    h6 := h6 + g
+    h7 := h7 + h
+
+  return wordToHex h0 ++ wordToHex h1 ++ wordToHex h2 ++ wordToHex h3 ++
+         wordToHex h4 ++ wordToHex h5 ++ wordToHex h6 ++ wordToHex h7
+
+private def sha256StringHex (s : String) : String :=
+  sha256Hex s.toUTF8
+
+/-! ## CLI Entry Point -/
+
+private def printUsage : IO Unit := do
+  IO.eprintln "nullg-verify — NullG v3.2 frozen Lean 4 static policy gatekeeper"
+  IO.eprintln "Usage:"
+  IO.eprintln "  nullg-verify --check-soc <soc>"
+  IO.eprintln "  nullg-verify --check-sudoers <file>"
+  IO.eprintln "  nullg-verify --check-pacman <file>"
+  IO.eprintln "  nullg-verify --check-btrfs-layout <file>"
+  IO.eprintln "  nullg-verify --check-systemd-units <file>"
+  IO.eprintln "  nullg-verify --check-spec-pins <pins-file> --root <repo-root>"
+  IO.eprintln "  nullg-verify --self-test"
+
+private def assertCase (label : String) (cond : Bool) : IO Bool := do
+  if cond then
+    IO.println s!"  [PASS] {label}"
+    return true
+  else
+    IO.eprintln s!"  [FAIL] {label}"
+    return false
+
+private def runSelfTest : IO UInt32 := do
+  IO.println "nullg-verify --self-test:"
+  let mut ok := true
+  ok := (← assertCase "soc allows T6030 / j516s" (checkSoc "T6030" && checkSoc "j516s" && checkSoc "apple,j516s")) && ok
+  ok := (← assertCase "soc hard-blocks M3 Max T6031 / t6031" (!checkSoc "T6031" && !checkSoc "t6031" && !checkSoc "apple,t6031")) && ok
+  ok := (← assertCase "soc hard-blocks M3 Max T6034 / t6034" (!checkSoc "T6034" && !checkSoc "t6034" && !checkSoc "apple,t6034")) && ok
+  ok := (← assertCase "soc fails closed on unknown target" (!checkSoc "" && !checkSoc "unknown-soc")) && ok
+
+  let goodSudo := "# ZERO NOPASSWD\nDefaults env_reset\n%wheel ALL=(ALL:ALL) ALL\n"
+  let badSudo := "Defaults env_reset\n%wheel ALL=(ALL:ALL) NOPASSWD: ALL\n"
+  let badNoAuth := "Defaults !authenticate\n%wheel ALL=(ALL:ALL) ALL\n"
+  ok := (← assertCase "sudoers accepts zero-NOPASSWD NullG policy" (checkSudoersContent goodSudo)) && ok
+  ok := (← assertCase "sudoers rejects active NOPASSWD rule" (!checkSudoersContent badSudo)) && ok
+  ok := (← assertCase "sudoers rejects !authenticate directive" (!checkSudoersContent badNoAuth)) && ok
+
+  let goodPacman := "[options]\nArchitecture = aarch64\n[nullg]\n[aurora]\n[core]\n[extra]\n"
+  let badPacman1 := "[options]\n[aurora]\n[nullg]\n[core]\n[extra]\n"
+  let badPacman2 := "[options]\n[nullg]\n[core]\n[aurora]\n[extra]\n"
+  ok := (← assertCase "pacman accepts [nullg]->[aurora]->[core]/[extra]" (checkPacmanContent goodPacman)) && ok
+  ok := (← assertCase "pacman rejects [aurora] before [nullg]" (!checkPacmanContent badPacman1)) && ok
+  ok := (← assertCase "pacman rejects [core] before [aurora]" (!checkPacmanContent badPacman2)) && ok
+
+  let goodBtrfs := "# aurora-btrfs-v1\nroot_subvolume=root\nsnapshots_subvolume=snapshots\n"
+  let badBtrfs := "root_subvolume=@\n"
+  ok := (← assertCase "btrfs layout accepts root_subvolume=root" (checkBtrfsLayoutContent goodBtrfs)) && ok
+  ok := (← assertCase "btrfs layout rejects root_subvolume=@" (!checkBtrfsLayoutContent badBtrfs)) && ok
+
+  let goodUnits := "greetd.service enabled\niwd.service enabled\nnftables.service enabled\nnullg-opbroker.socket enabled\nspeakerguardd-v2-seat.path enabled\n"
+  let badUnits := "greetd.service enabled\nsshd.service enabled\n"
+  let badUnitsDiag := "greetd.service enabled\nnullg-diag-tb4.service enabled\n"
+  ok := (← assertCase "systemd whitelist accepts v0.1 core units" (checkSystemdUnitsContent goodUnits)) && ok
+  ok := (← assertCase "systemd whitelist rejects sshd.service" (!checkSystemdUnitsContent badUnits)) && ok
+  ok := (← assertCase "systemd whitelist rejects dev-only nullg-diag-tb4.service" (!checkSystemdUnitsContent badUnitsDiag)) && ok
+
+  let shaEmpty := sha256StringHex ""
+  let shaAbc := sha256StringHex "abc"
+  let shaLong := sha256StringHex "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+  ok := (← assertCase "sha256(\"\") matches FIPS 180-4"
+    (shaEmpty == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")) && ok
+  ok := (← assertCase "sha256(\"abc\") matches FIPS 180-4"
+    (shaAbc == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")) && ok
+  ok := (← assertCase "sha256(448-bit vector) matches FIPS 180-4"
+    (shaLong == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")) && ok
+
+  if ok then
+    IO.println "PASS: all nullg-verify self-tests passed"
+    return 0
+  else
+    IO.eprintln "FAIL: one or more nullg-verify self-tests failed"
+    return 1
+
+private def verifySpecPins (pinsFile : System.FilePath) (rootDir : System.FilePath) : IO UInt32 := do
+  let content ← IO.FS.readFile pinsFile
+  match parseSpecPins content with
+  | Except.error err =>
+    IO.eprintln s!"FAIL: malformed spec-pins file '{pinsFile}': {err}"
+    return 1
+  | Except.ok entries =>
+    let mut mismatches := 0
+    for (expectedHex, relPath) in entries do
+      let fullPath := rootDir / relPath
+      if !(← fullPath.pathExists) then
+        IO.eprintln s!"FAIL: missing pinned file '{relPath}' (resolved '{fullPath}')"
+        mismatches := mismatches + 1
+      else
+        let bytes ← IO.FS.readBinFile fullPath
+        let actualHex := sha256Hex bytes
+        if actualHex != expectedHex then
+          IO.eprintln s!"FAIL: SHA-256 mismatch for '{relPath}': expected {expectedHex}, got {actualHex}"
+          mismatches := mismatches + 1
+    if mismatches == 0 then
+      IO.println s!"PASS: verified {entries.length} SHA-256 spec pins in '{pinsFile}'"
+      return 0
+    else
+      IO.eprintln s!"FAIL: {mismatches} spec-pin verification failure(s)"
+      return 1
+
+def main (args : List String) : IO UInt32 := do
+  match args with
+  | ["--self-test"] =>
+    runSelfTest
+  | ["--check-soc", soc] =>
+    if checkSoc soc then
+      IO.println s!"PASS: SoC '{soc}' is on the NullG v0.1 qualified allowlist"
+      return 0
+    else
+      IO.eprintln s!"FAIL: SoC '{soc}' is rejected (M3 Max T6031/T6034 hard-blocked or not allowlisted)"
+      return 1
+  | ["--check-sudoers", path] =>
+    let content ← IO.FS.readFile path
+    if checkSudoersContent content then
+      IO.println s!"PASS: sudoers policy '{path}' enforces zero-NOPASSWD"
+      return 0
+    else
+      IO.eprintln s!"FAIL: sudoers policy '{path}' contains forbidden NOPASSWD or !authenticate rule"
+      return 1
+  | ["--check-pacman", path] =>
+    let content ← IO.FS.readFile path
+    if checkPacmanContent content then
+      IO.println s!"PASS: pacman.conf '{path}' satisfies [nullg] -> [aurora] -> [core]/[extra] precedence"
+      return 0
+    else
+      IO.eprintln s!"FAIL: pacman.conf '{path}' violates NullG repository precedence contract"
+      return 1
+  | ["--check-btrfs-layout", path] =>
+    let content ← IO.FS.readFile path
+    if checkBtrfsLayoutContent content then
+      IO.println s!"PASS: Btrfs layout '{path}' enforces aurora-btrfs-v1 root_subvolume=root"
+      return 0
+    else
+      IO.eprintln s!"FAIL: Btrfs layout '{path}' does not enforce root_subvolume=root"
+      return 1
+  | ["--check-systemd-units", path] =>
+    let content ← IO.FS.readFile path
+    if checkSystemdUnitsContent content then
+      IO.println s!"PASS: systemd units '{path}' are strictly within the frozen v0.1 whitelist"
+      return 0
+    else
+      let bad := disallowedSystemdUnits content
+      IO.eprintln s!"FAIL: systemd units '{path}' contain non-whitelisted or empty unit list: {bad}"
+      return 1
+  | ["--check-spec-pins", pinsFile, "--root", rootDir] =>
+    verifySpecPins pinsFile rootDir
+  | ["--root", rootDir, "--check-spec-pins", pinsFile] =>
+    verifySpecPins pinsFile rootDir
+  | ["-h"] | ["--help"] =>
+    printUsage
+    return 0
+  | _ =>
+    printUsage
+    return 2

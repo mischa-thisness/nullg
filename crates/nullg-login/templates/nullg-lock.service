@@ -1,0 +1,24 @@
+# NullG v3.2 — Fail-closed ext_session_lock_v1 lockscreen service template
+# Install path: /etc/systemd/user/nullg-lock.service
+# Companion /etc/systemd/system/user@.service.d/10-nullg-oomd.conf must permit
+# OOMScoreAdjust=-900 floor for compositor and lockscreen services.
+
+[Unit]
+Description=NullG Fail-Closed Wayland Session Lock (ext_session_lock_v1)
+Documentation=https://github.com/mischa-thisness/nullg-core
+PartOf=graphical-session.target
+Before=sleep.target suspend.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/nullg-login lock --require-oom-protect
+OOMScoreAdjust=-900
+ManagedOOMPreference=omit
+Restart=on-failure
+RestartSec=1s
+NoNewPrivileges=no
+PrivateTmp=yes
+
+[Install]
+WantedBy=sleep.target

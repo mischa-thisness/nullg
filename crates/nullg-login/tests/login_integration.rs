@@ -1,0 +1,684 @@
+#![forbid(unsafe_code)]
+
+use nullg_login::auth::{validate_username, AuthBackend, AuthError};
+use nullg_login::greetd::{
+    default_wayland_session_env, encode_frame, read_framed_json, read_response, run_greeter_once,
+    write_request, AuthMessageType, ErrorType, GreetdClient, GreetdError, GreeterConfig,
+    GreeterPrompt, Request, Response, MAX_IPC_FRAME_BYTES,
+};
+use nullg_login::lock_state::{
+    LockBackend, LockController, LockError, LockEvent, LockState, LockVisualStatus, OutputId,
+    VtGuard,
+};
+use nullg_login::oom::{
+    check_oom_score_adj, parse_oom_score_adj, validate_embedded_templates, OomError,
+    OOM_SCORE_ADJ_REQUIRED, TEMPLATE_GREETD_CONFIG, TEMPLATE_GREETD_SYSTEMD_DROPIN,
+    TEMPLATE_LOCK_SERVICE, TEMPLATE_PAM_GREETD,
+};
+use nullg_login::secret::{scrub_bytes, SecretString};
+use nullg_login::wayland_wire::{
+    self, decode_next_message, map_evdev_key, opcodes, EvdevKeyAction, PayloadReader, WireError,
+    WL_DISPLAY_ID,
+};
+use std::collections::VecDeque;
+use std::io::{self, Cursor, Read, Write};
+use std::sync::{Arc, Mutex};
+
+// ============================================================================
+// Mock greetd IPC transport & prompt
+// ============================================================================
+
+struct MockGreetdTransport {
+    sent_requests: Vec<Request>,
+    queued_responses: VecDeque<Vec<u8>>,
+    write_buf: Vec<u8>,
+    read_buf: VecDeque<u8>,
+}
+
+impl MockGreetdTransport {
+    fn new(responses: Vec<Response>) -> Self {
+        let queued_responses = responses
+            .into_iter()
+            .map(|r| encode_frame(&r).expect("encode response"))
+            .collect();
+        Self {
+            sent_requests: Vec::new(),
+            queued_responses,
+            write_buf: Vec::new(),
+            read_buf: VecDeque::new(),
+        }
+    }
+}
+
+impl Write for MockGreetdTransport {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.write_buf.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.write_buf.len() >= 4 {
+            let mut cursor = Cursor::new(&self.write_buf);
+            if let Ok(req) = read_framed_json::<_, Request>(&mut cursor) {
+                let consumed = cursor.position() as usize;
+                self.write_buf.drain(..consumed);
+                self.sent_requests.push(req);
+                if let Some(resp_bytes) = self.queued_responses.pop_front() {
+                    self.read_buf.extend(resp_bytes);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Read for MockGreetdTransport {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = buf.len().min(self.read_buf.len());
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "no queued mock response",
+            ));
+        }
+        for slot in buf.iter_mut().take(n) {
+            *slot = self.read_buf.pop_front().expect("checked length");
+        }
+        Ok(n)
+    }
+}
+
+struct MockPrompt {
+    visible_answers: VecDeque<String>,
+    secret_answers: VecDeque<String>,
+    infos: Vec<String>,
+    errors: Vec<String>,
+}
+
+impl MockPrompt {
+    fn new(visible: Vec<&str>, secrets: Vec<&str>) -> Self {
+        Self {
+            visible_answers: visible.into_iter().map(str::to_owned).collect(),
+            secret_answers: secrets.into_iter().map(str::to_owned).collect(),
+            infos: Vec::new(),
+            errors: Vec::new(),
+        }
+    }
+}
+
+impl GreeterPrompt for MockPrompt {
+    fn prompt_visible(&mut self, _prompt: &str) -> Result<String, GreetdError> {
+        self.visible_answers
+            .pop_front()
+            .ok_or_else(|| GreetdError::Io("no mock visible answer".to_owned()))
+    }
+
+    fn prompt_secret(&mut self, _prompt: &str) -> Result<SecretString, GreetdError> {
+        self.secret_answers
+            .pop_front()
+            .map(SecretString::new)
+            .ok_or_else(|| GreetdError::Io("no mock secret answer".to_owned()))
+    }
+
+    fn show_info(&mut self, msg: &str) {
+        self.infos.push(msg.to_owned());
+    }
+
+    fn show_error(&mut self, msg: &str) {
+        self.errors.push(msg.to_owned());
+    }
+}
+
+// ============================================================================
+// 1. greetd IPC framing & protocol tests
+// ============================================================================
+
+#[test]
+fn greetd_ipc_framing_roundtrip_and_length_prefix() {
+    let req = Request::CreateSession {
+        username: "mischa".to_owned(),
+    };
+    let mut wire = Vec::new();
+    write_request(&mut wire, &req).expect("write request");
+
+    let expected_len = u32::from_ne_bytes([wire[0], wire[1], wire[2], wire[3]]) as usize;
+    assert_eq!(expected_len, wire.len() - 4);
+    let json_text = std::str::from_utf8(&wire[4..]).expect("utf8 json");
+    assert!(json_text.contains("\"type\":\"create_session\""));
+    assert!(json_text.contains("\"username\":\"mischa\""));
+
+    let mut cur = Cursor::new(&wire);
+    let decoded: Request = read_framed_json(&mut cur).expect("decode request");
+    assert_eq!(decoded, req);
+
+    // Response roundtrip
+    let resp = Response::AuthMessage {
+        auth_message_type: AuthMessageType::Secret,
+        auth_message: "Password: ".to_owned(),
+    };
+    let resp_frame = encode_frame(&resp).expect("encode resp");
+    let mut rcur = Cursor::new(&resp_frame);
+    let decoded_resp = read_response(&mut rcur).expect("read resp");
+    assert_eq!(decoded_resp, resp);
+}
+
+#[test]
+fn greetd_rejects_oversized_empty_and_malformed_frames() {
+    // Oversized frame header
+    let too_big = ((MAX_IPC_FRAME_BYTES + 1) as u32).to_ne_bytes();
+    let mut cur = Cursor::new(&too_big[..]);
+    let err = read_response(&mut cur).expect_err("must reject oversized frame");
+    assert_eq!(
+        err,
+        GreetdError::FrameTooLarge {
+            len: MAX_IPC_FRAME_BYTES + 1,
+            max: MAX_IPC_FRAME_BYTES
+        }
+    );
+
+    // Zero-length frame
+    let zero = 0u32.to_ne_bytes();
+    let mut cur = Cursor::new(&zero[..]);
+    assert_eq!(read_response(&mut cur).unwrap_err(), GreetdError::EmptyFrame);
+
+    // Malformed JSON payload
+    let bad_json = b"{not-json";
+    let mut frame = Vec::new();
+    frame.extend_from_slice(&(bad_json.len() as u32).to_ne_bytes());
+    frame.extend_from_slice(bad_json);
+    let mut cur = Cursor::new(&frame);
+    assert!(matches!(
+        read_response(&mut cur).unwrap_err(),
+        GreetdError::Codec(_)
+    ));
+
+    // Encoding an oversized request fails closed
+    let huge = Request::CreateSession {
+        username: "a".repeat(MAX_IPC_FRAME_BYTES + 16),
+    };
+    assert!(matches!(
+        encode_frame(&huge).unwrap_err(),
+        GreetdError::FrameTooLarge { .. }
+    ));
+}
+
+#[test]
+fn greetd_multi_challenge_auth_flow_launches_wayland_niri() {
+    let transport = MockGreetdTransport::new(vec![
+        Response::AuthMessage {
+            auth_message_type: AuthMessageType::Info,
+            auth_message: "NullG password authentication".to_owned(),
+        },
+        Response::AuthMessage {
+            auth_message_type: AuthMessageType::Visible,
+            auth_message: "Verification tag: ".to_owned(),
+        },
+        Response::AuthMessage {
+            auth_message_type: AuthMessageType::Secret,
+            auth_message: "Password: ".to_owned(),
+        },
+        Response::Success, // Auth succeeded (pam_oo7.so unlocked oo7-daemon)
+        Response::Success, // StartSession succeeded
+    ]);
+    let mut client = GreetdClient::new(transport);
+    let mut prompt = MockPrompt::new(vec!["mischa", "local"], vec!["s3cr3t-pass"]);
+    let cfg = GreeterConfig::default();
+
+    run_greeter_once(&mut client, &mut prompt, &cfg).expect("greeter flow must succeed");
+    assert_eq!(prompt.infos, vec!["NullG password authentication"]);
+
+    let sent = client.into_inner().sent_requests;
+    assert_eq!(sent.len(), 5);
+    assert_eq!(
+        sent[0],
+        Request::CreateSession {
+            username: "mischa".to_owned()
+        }
+    );
+    assert_eq!(sent[1], Request::PostAuthMessageResponse { response: None });
+    assert_eq!(
+        sent[2],
+        Request::PostAuthMessageResponse {
+            response: Some("local".to_owned())
+        }
+    );
+    assert_eq!(
+        sent[3],
+        Request::PostAuthMessageResponse {
+            response: Some("s3cr3t-pass".to_owned())
+        }
+    );
+    assert_eq!(
+        sent[4],
+        Request::StartSession {
+            cmd: vec!["niri-session".to_owned()],
+            env: default_wayland_session_env(),
+        }
+    );
+    // Pure Wayland invariant: zero DISPLAY in session env.
+    assert!(default_wayland_session_env()
+        .iter()
+        .all(|kv| !kv.starts_with("DISPLAY=")));
+}
+
+#[test]
+fn greetd_cancels_session_on_auth_failure_and_rejects_xwayland_display() {
+    let transport = MockGreetdTransport::new(vec![
+        Response::AuthMessage {
+            auth_message_type: AuthMessageType::Secret,
+            auth_message: "Password: ".to_owned(),
+        },
+        Response::Error {
+            error_type: ErrorType::AuthError,
+            description: "Authentication failure".to_owned(),
+        },
+        Response::Success, // CancelSession ack
+    ]);
+    let mut client = GreetdClient::new(transport);
+    let mut prompt = MockPrompt::new(vec![], vec!["wrong-password"]);
+    let cfg = GreeterConfig {
+        default_username: Some("mischa".to_owned()),
+        ..GreeterConfig::default()
+    };
+
+    let err = run_greeter_once(&mut client, &mut prompt, &cfg).expect_err("auth must fail");
+    assert_eq!(err, GreetdError::AuthFailed("Authentication failure".to_owned()));
+    let sent = client.into_inner().sent_requests;
+    assert_eq!(sent.last(), Some(&Request::CancelSession));
+
+    // Reject XWayland DISPLAY injection in config
+    let mut bad_cfg = GreeterConfig::default();
+    bad_cfg.session_env.push("DISPLAY=:0".to_owned());
+    let mut dummy_client = GreetdClient::new(MockGreetdTransport::new(vec![]));
+    let mut dummy_prompt = MockPrompt::new(vec!["mischa"], vec![]);
+    assert!(matches!(
+        run_greeter_once(&mut dummy_client, &mut dummy_prompt, &bad_cfg).unwrap_err(),
+        GreetdError::InvalidSessionConfig(_)
+    ));
+}
+
+#[test]
+fn password_buffers_zeroize_and_redact_in_debug() {
+    let mut secret = SecretString::from("super-secret-password");
+    assert_eq!(format!("{secret:?}"), "SecretString(<redacted>)");
+    assert_eq!(format!("{secret}"), "<redacted>");
+    assert!(!format!("{secret:?}").contains("super-secret"));
+
+    let req = Request::PostAuthMessageResponse {
+        response: Some("super-secret-password".to_owned()),
+    };
+    assert!(!format!("{req:?}").contains("super-secret"));
+
+    secret.clear();
+    assert!(secret.is_empty());
+    assert_eq!(secret.expose_secret(), "");
+
+    let mut raw = b"sensitive-bytes-1234".to_vec();
+    scrub_bytes(&mut raw);
+    assert!(raw.iter().all(|&b| b == 0));
+
+    assert!(validate_username("mischa").is_ok());
+    assert!(validate_username("").is_err());
+    assert!(validate_username("-root").is_err());
+    assert!(validate_username("bad/user").is_err());
+}
+
+// ============================================================================
+// 2. Wayland wire codec tests
+// ============================================================================
+
+#[test]
+fn wayland_wire_encode_decode_and_evdev_mapping() {
+    let bind = wayland_wire::req_registry_bind(2, 7, "ext_session_lock_manager_v1", 1, 5)
+        .expect("encode bind");
+    // Partial prefix returns Ok(None)
+    assert_eq!(decode_next_message(&bind[..4]).unwrap(), None);
+    assert_eq!(decode_next_message(&bind[..bind.len() - 1]).unwrap(), None);
+
+    let (msg, consumed) = decode_next_message(&bind)
+        .expect("decode")
+        .expect("complete message");
+    assert_eq!(consumed, bind.len());
+    assert_eq!(msg.object_id, 2);
+    assert_eq!(msg.opcode, opcodes::REGISTRY_BIND);
+
+    let mut r = PayloadReader::new(&msg.payload);
+    assert_eq!(r.read_u32().unwrap(), 7);
+    assert_eq!(r.read_string().unwrap(), "ext_session_lock_manager_v1");
+    assert_eq!(r.read_u32().unwrap(), 1);
+    assert_eq!(r.read_u32().unwrap(), 5);
+
+    // Unlock request has exact 8-byte header
+    let unlock = wayland_wire::req_lock_unlock_and_destroy(9);
+    let (umsg, ulen) = decode_next_message(&unlock).unwrap().unwrap();
+    assert_eq!(ulen, 8);
+    assert_eq!(umsg.object_id, 9);
+    assert_eq!(umsg.opcode, opcodes::LOCK_UNLOCK_AND_DESTROY);
+
+    // Invalid size (<8) rejected
+    let mut bad = Vec::new();
+    bad.extend_from_slice(&WL_DISPLAY_ID.to_ne_bytes());
+    bad.extend_from_slice(&(4u32 << 16).to_ne_bytes());
+    assert_eq!(
+        decode_next_message(&bad).unwrap_err(),
+        WireError::InvalidHeaderSize(4)
+    );
+
+    // Evdev mapping
+    assert_eq!(map_evdev_key(30, true, false), EvdevKeyAction::Char('a'));
+    assert_eq!(map_evdev_key(30, true, true), EvdevKeyAction::Char('A'));
+    assert_eq!(map_evdev_key(2, true, true), EvdevKeyAction::Char('!'));
+    assert_eq!(map_evdev_key(14, true, false), EvdevKeyAction::Backspace);
+    assert_eq!(map_evdev_key(28, true, false), EvdevKeyAction::Submit);
+    assert_eq!(map_evdev_key(1, true, false), EvdevKeyAction::Clear);
+    assert_eq!(map_evdev_key(42, true, false), EvdevKeyAction::ShiftDown);
+    assert_eq!(map_evdev_key(42, false, true), EvdevKeyAction::ShiftUp);
+}
+
+// ============================================================================
+// 3. Fail-closed ext_session_lock_v1 state machine + VT_LOCKSWITCH ordering
+// ============================================================================
+
+#[derive(Clone, Default)]
+struct TraceLog {
+    entries: Arc<Mutex<Vec<String>>>,
+}
+
+impl TraceLog {
+    fn push(&self, item: impl Into<String>) {
+        self.entries.lock().unwrap().push(item.into());
+    }
+
+    fn snapshot(&self) -> Vec<String> {
+        self.entries.lock().unwrap().clone()
+    }
+}
+
+struct MockVtGuard {
+    trace: TraceLog,
+    locked: bool,
+    fail_lock: bool,
+}
+
+impl VtGuard for MockVtGuard {
+    fn lock_vt_switch(&mut self) -> Result<(), String> {
+        if self.fail_lock {
+            return Err("EPERM".to_owned());
+        }
+        self.locked = true;
+        self.trace.push("VT_LOCKSWITCH");
+        Ok(())
+    }
+
+    fn unlock_vt_switch(&mut self) -> Result<(), String> {
+        self.locked = false;
+        self.trace.push("VT_UNLOCKSWITCH");
+        Ok(())
+    }
+
+    fn is_vt_locked(&self) -> bool {
+        self.locked
+    }
+}
+
+struct MockLockBackend {
+    trace: TraceLog,
+    outputs: Vec<OutputId>,
+    events: VecDeque<LockEvent>,
+    fail_start: bool,
+    fail_attach: bool,
+    unlocked_called: bool,
+    statuses: Vec<LockVisualStatus>,
+}
+
+impl LockBackend for MockLockBackend {
+    fn start_lock(&mut self) -> Result<Vec<OutputId>, String> {
+        self.trace.push("WAYLAND_START_LOCK");
+        if self.fail_start {
+            return Err("ext_session_lock_manager_v1 missing".to_owned());
+        }
+        Ok(self.outputs.clone())
+    }
+
+    fn attach_output_surface(&mut self, output: OutputId) -> Result<(), String> {
+        self.trace.push(format!("ATTACH_OUTPUT:{output}"));
+        if self.fail_attach {
+            return Err("surface attach failed".to_owned());
+        }
+        Ok(())
+    }
+
+    fn render_status(&mut self, status: LockVisualStatus) -> Result<(), String> {
+        self.statuses.push(status);
+        Ok(())
+    }
+
+    fn unlock_and_destroy(&mut self) -> Result<(), String> {
+        self.unlocked_called = true;
+        self.trace.push("WAYLAND_UNLOCK_AND_DESTROY");
+        Ok(())
+    }
+
+    fn next_event(&mut self) -> Result<LockEvent, String> {
+        self.events
+            .pop_front()
+            .ok_or_else(|| "mock event queue exhausted".to_owned())
+    }
+}
+
+struct MockAuth {
+    trace: TraceLog,
+    expected_user: String,
+    expected_password: String,
+    force_error: bool,
+}
+
+impl AuthBackend for MockAuth {
+    fn verify_password(&self, username: &str, password: &SecretString) -> Result<bool, AuthError> {
+        self.trace.push("AUTH_VERIFY");
+        if self.force_error {
+            return Err(AuthError::BackendUnavailable("pam helper missing".to_owned()));
+        }
+        Ok(username == self.expected_user && password.expose_secret() == self.expected_password)
+    }
+}
+
+#[test]
+fn lockscreen_vt_lockswitch_before_locked_and_unlock_strictly_after_auth() {
+    let trace = TraceLog::default();
+    let backend = MockLockBackend {
+        trace: trace.clone(),
+        outputs: vec![1],
+        events: VecDeque::from(vec![
+            LockEvent::Locked,
+            // Wrong password "no"
+            LockEvent::InputChar('n'),
+            LockEvent::InputChar('o'),
+            LockEvent::InputSubmit,
+            // Correct password "ok"
+            LockEvent::InputChar('o'),
+            LockEvent::InputChar('k'),
+            LockEvent::InputSubmit,
+        ]),
+        fail_start: false,
+        fail_attach: false,
+        unlocked_called: false,
+        statuses: Vec::new(),
+    };
+    let vt = MockVtGuard {
+        trace: trace.clone(),
+        locked: false,
+        fail_lock: false,
+    };
+    let auth = MockAuth {
+        trace: trace.clone(),
+        expected_user: "mischa".to_owned(),
+        expected_password: "ok".to_owned(),
+        force_error: false,
+    };
+
+    let mut ctrl = LockController::new("mischa".to_owned(), backend, vt, auth);
+    ctrl.run_until_unlocked().expect("authenticated unlock must succeed");
+
+    assert_eq!(ctrl.state(), LockState::Unlocked);
+    assert_eq!(ctrl.failed_attempts(), 1);
+    assert!(!ctrl.vt_guard().is_vt_locked());
+    assert!(ctrl.backend().unlocked_called);
+
+    // Strict security ordering check:
+    // VT_LOCKSWITCH -> WAYLAND_START_LOCK -> AUTH_VERIFY (fail) -> AUTH_VERIFY (ok)
+    // -> WAYLAND_UNLOCK_AND_DESTROY -> VT_UNLOCKSWITCH
+    assert_eq!(
+        trace.snapshot(),
+        vec![
+            "VT_LOCKSWITCH",
+            "WAYLAND_START_LOCK",
+            "AUTH_VERIFY",
+            "AUTH_VERIFY",
+            "WAYLAND_UNLOCK_AND_DESTROY",
+            "VT_UNLOCKSWITCH",
+        ]
+    );
+}
+
+#[test]
+fn lockscreen_finished_before_auth_fails_closed_and_keeps_vt_locked() {
+    // Case A: compositor immediately sends `finished` while Locking (denies lock)
+    let trace = TraceLog::default();
+    let backend = MockLockBackend {
+        trace: trace.clone(),
+        outputs: vec![1],
+        events: VecDeque::from(vec![LockEvent::Finished]),
+        fail_start: false,
+        fail_attach: false,
+        unlocked_called: false,
+        statuses: Vec::new(),
+    };
+    let vt = MockVtGuard {
+        trace: trace.clone(),
+        locked: false,
+        fail_lock: false,
+    };
+    let auth = MockAuth {
+        trace: trace.clone(),
+        expected_user: "mischa".to_owned(),
+        expected_password: "ok".to_owned(),
+        force_error: false,
+    };
+
+    let mut ctrl = LockController::new("mischa".to_owned(), backend, vt, auth);
+    let err = ctrl
+        .run_until_unlocked()
+        .expect_err("finished before auth MUST fail closed");
+    assert!(matches!(err, LockError::FailClosed(_)));
+    assert_eq!(ctrl.state(), LockState::FailedClosed);
+    // CRITICAL: VT_LOCKSWITCH was NOT released and unlock_and_destroy was NOT called!
+    assert!(ctrl.vt_guard().is_vt_locked());
+    assert!(!ctrl.backend().unlocked_called);
+    assert!(!trace.snapshot().iter().any(|s| s == "VT_UNLOCKSWITCH"));
+
+    // Case B: compositor sends `finished` AFTER reaching Locked without auth
+    let trace2 = TraceLog::default();
+    let backend2 = MockLockBackend {
+        trace: trace2.clone(),
+        outputs: vec![1],
+        events: VecDeque::from(vec![LockEvent::Locked, LockEvent::Finished]),
+        fail_start: false,
+        fail_attach: false,
+        unlocked_called: false,
+        statuses: Vec::new(),
+    };
+    let vt2 = MockVtGuard {
+        trace: trace2.clone(),
+        locked: false,
+        fail_lock: false,
+    };
+    let auth2 = MockAuth {
+        trace: trace2.clone(),
+        expected_user: "mischa".to_owned(),
+        expected_password: "ok".to_owned(),
+        force_error: false,
+    };
+    let mut ctrl2 = LockController::new("mischa".to_owned(), backend2, vt2, auth2);
+    let err2 = ctrl2
+        .run_until_unlocked()
+        .expect_err("finished while locked MUST fail closed");
+    assert!(matches!(err2, LockError::FailClosed(_)));
+    assert_eq!(ctrl2.state(), LockState::FailedClosed);
+    assert!(ctrl2.vt_guard().is_vt_locked());
+    assert!(!trace2.snapshot().iter().any(|s| s == "VT_UNLOCKSWITCH"));
+}
+
+#[test]
+fn lockscreen_surface_and_auth_backend_errors_fail_closed() {
+    let trace = TraceLog::default();
+    let backend = MockLockBackend {
+        trace: trace.clone(),
+        outputs: vec![1],
+        events: VecDeque::new(),
+        fail_start: false,
+        fail_attach: true,
+        unlocked_called: false,
+        statuses: Vec::new(),
+    };
+    let vt = MockVtGuard {
+        trace: trace.clone(),
+        locked: false,
+        fail_lock: false,
+    };
+    let auth = MockAuth {
+        trace: trace.clone(),
+        expected_user: "mischa".to_owned(),
+        expected_password: "ok".to_owned(),
+        force_error: true,
+    };
+
+    let mut ctrl = LockController::new("mischa".to_owned(), backend, vt, auth);
+    ctrl.begin_lock().expect("start locking");
+    ctrl.handle_event(LockEvent::Locked).expect("locked");
+    assert_eq!(ctrl.state(), LockState::Locked);
+
+    // Auth backend failure keeps screen strictly Locked (NOT Unlocked!)
+    let auth_err = ctrl
+        .submit_password(SecretString::from("ok"))
+        .expect_err("auth error must fail closed");
+    assert!(matches!(auth_err, LockError::Auth(_)));
+    assert_eq!(ctrl.state(), LockState::Locked);
+    assert!(ctrl.vt_guard().is_vt_locked());
+
+    // Hotplug surface failure transitions strictly to FailedClosed
+    let surf_err = ctrl
+        .handle_event(LockEvent::OutputAdded(2))
+        .expect_err("hotplug attach failure must fail closed");
+    assert!(matches!(surf_err, LockError::FailClosed(_)));
+    assert_eq!(ctrl.state(), LockState::FailedClosed);
+    assert!(ctrl.vt_guard().is_vt_locked());
+}
+
+// ============================================================================
+// 4. OOMScoreAdjust=-900 & pam_oo7.so template contract tests
+// ============================================================================
+
+#[test]
+fn oom_score_adj_and_templates_satisfy_nullg_v32_contract() {
+    assert_eq!(OOM_SCORE_ADJ_REQUIRED, -900);
+    assert_eq!(parse_oom_score_adj("-900\n").unwrap(), -900);
+    assert!(check_oom_score_adj(-900).is_ok());
+    assert!(check_oom_score_adj(-1000).is_ok());
+    assert_eq!(
+        check_oom_score_adj(-899).unwrap_err(),
+        OomError::InsufficientProtection {
+            current: -899,
+            required_max: -900,
+        }
+    );
+    assert!(check_oom_score_adj(0).is_err());
+    assert!(parse_oom_score_adj("1001").is_err());
+
+    validate_embedded_templates().expect("all NullG v3.2 login templates must validate");
+    assert!(TEMPLATE_PAM_GREETD.contains("pam_oo7.so"));
+    assert!(TEMPLATE_GREETD_SYSTEMD_DROPIN.contains("OOMScoreAdjust=-900"));
+    assert!(TEMPLATE_GREETD_SYSTEMD_DROPIN.contains("WantedBy=graphical.target"));
+    assert!(TEMPLATE_LOCK_SERVICE.contains("OOMScoreAdjust=-900"));
+    assert!(TEMPLATE_GREETD_CONFIG.contains("niri-session"));
+}

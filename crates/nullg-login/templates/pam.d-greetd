@@ -1,0 +1,17 @@
+#%PAM-1.0
+# NullG v3.2 — PAM stack for greetd (graphical.target)
+# Install path: /etc/pam.d/greetd
+# Ensures pam_oo7.so unlocks the Rust Secret Service (oo7-daemon) automatically at
+# password login so Chromium/Antigravity (--password-store=gnome-libsecret) never deadlock.
+
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+auth       optional     pam_oo7.so
+
+account    include      system-local-login
+
+password   include      system-local-login
+password   optional     pam_oo7.so
+
+session    include      system-local-login
+session    optional     pam_oo7.so auto_start

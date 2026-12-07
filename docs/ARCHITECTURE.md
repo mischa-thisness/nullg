@@ -1,7 +1,7 @@
 # Architecture & Design Specification (v3.2 — Council-Hardened): **NullG** (`nullg`) — Minimal Boot-to-Antigravity Rust + Lean 4 Distro on Apple Silicon
 
 > **Status:** Hardened to **v3.2** per Executive Council Verdict [`CNL-20261207-A518`](COUNCIL_AUDIT_CNL-20261207-A518.md) (`PIVOT`, 93% confidence, 6/7 consensus, `hybrid` door, mandatory revisit `2026-12-20`).  
-> **GitHub Namespace:** `mischa-thisness` (`nullg-core`, `nullg-aurora`; `nullg-mac-installer` deferred post-v1.0)  
+> **GitHub Repository (Unified Monorepo):** [`mischa-thisness/nullg`](https://github.com/mischa-thisness/nullg) *(consolidated `nullg-core` + `nullg-aurora` into a single monorepo on `2026-12-07`; unpatched upstream mirrors replaced by [`sources.lock.json`](../sources.lock.json); branded macOS DMG installer deferred post-v1.0)*  
 > **Primary Bring-Up Hardware (`j516s`):** `Mac15,7` (`j516s`), 16" MacBook Pro **M3 Pro** (`T6030`, `G15S` GPU, 12-core CPU, 18 GB unified RAM)  
 > **Upstream Hardware Foundation:** **Arch Linux ARM (`aarch64`)** + **Aurora Silicon** ([`alarm-aurora`](https://github.com/aurora-silicon/alarm-aurora), [`aurora-platform`](https://github.com/aurora-silicon/aurora-platform), [`omarchy-aurora`](https://github.com/aurora-silicon/omarchy-aurora), [`aurora-installer`](https://github.com/aurora-silicon/aurora-installer))
 
@@ -135,40 +135,37 @@ Both custom greenfield subsystems are cleanly decoupled behind v0.1 interfaces a
 
 ---
 
-## 6. Streamlined 2-Repo v0 Topology (Deferred 3rd Repo Post-v1.0)
+## 6. Unified Monorepo Topology (`mischa-thisness/nullg`)
+
+> **Monorepo Consolidation (`2026-12-07`):** Following Gate 0A–0C PASS and Step 3 verification, `nullg-core` and `nullg-aurora` were unified into a single flagship monorepo **`mischa-thisness/nullg`** so `spec-pins.sha256` and `nullg-verify` audit both verified policy cores and distro overlays/catalogs atomically in one commit. All 6 unpatched upstream mirror forks were retired in favor of immutable upstream commit pins in `sources.lock.json`.
 
 ```text
-mischa-thisness/
-├── nullg-core/                       # Repo 1: Verified Cores, Runtime Rust Tools & Lean 4 Verifier
-│   ├── crates/
-│   │   ├── boot-policy-core/         #   Pure no_std Rust (nightly Charon -> Aeneas -> Lean 4)
-│   │   ├── net-policy-core/          #   Pure no_std Rust (nightly Charon -> Aeneas -> Lean 4)
-│   │   ├── nullg-bootctl/            #   Stable Rust: Limine + btrfs-overlayfs + /boot/efi or aurora-ubootvar + nullg-update
-│   │   ├── nullg-login/              #   Stable Rust: greetd greeter + fail-closed ext_session_lock_v1 lockscreen
-│   │   ├── nullg-opbroker/           #   Stable Rust: dedicated _opbroker socket daemon isolating OP_SERVICE_ACCOUNT_TOKEN
-│   │   ├── nullg-confinement/        #   Stable Rust: Landlock/bwrap agent-subshell wrapper (strips D-Bus/NIRI_SOCKET)
-│   │   ├── nullg-wm/                 #   [Phase 1] Pure-Wayland Smithay compositor (after Gate 0A + 14d burn-in)
-│   │   └── nullg-uki-boot/           #   [Phase 2] no_std Rust UEFI loader over EFI_FILE_PROTOCOL
-│   ├── lean/
-│   │   ├── lakefile.toml             #   lean4:v4.36.0 + Aeneas stdlib + nullg-verify
-│   │   ├── Generated/                #   Charon + Aeneas outputs (CI drift-checked)
-│   │   ├── Proofs/                   #   Zero-sorry theorems for boot-policy-core & net-policy-core
-│   │   └── NullgVerify/              #   Frozen static verifier TCB + negative-control suite
-│   ├── VERIFICATION.md               #   Mandatory TCB & Non-Claims Table
-│   ├── spec-pins.sha256              #   SHA-256 pinned specs & verifier closure
-│   └── CHANGELOG.md                  #   Keep a Changelog 1.1.0 + SemVer
-│
-├── nullg-aurora/                     # Repo 2: Arch ARM Distro Producer, Signed [nullg] Repo & Schema-5 Catalog
-│   ├── sources.json                  #   Pinned alarm-aurora revisions + immutable upstream SHA pins
-│   ├── sources.lock.json             #   Immutable ALARM snapshot + Lean proof closure digests
-│   ├── packages/                     #   PKGBUILDs for nullg-* + verified/pinned Antigravity & op fetchers (no blind signing)
-│   ├── overlay/                      #   pacman.conf, zero-NOPASSWD sudo-rs, greetd, btrfs-overlayfs hook, zram, oomd, nftables
-│   ├── scripts/                      #   build-packages, prepare-root, configure-root, build-image, vm-test.py
-│   ├── catalogs/                     #   Upstream aurora-installer Schema-5 catalog (HARD BLOCKING M3 Max T6031/T6034)
-│   ├── keys/                         #   Public GPG + Ed25519 keys ONLY (private keys in GitHub Environments)
-│   └── CHANGELOG.md                  #   Keep a Changelog 1.1.0 + SemVer
-│
-└── [Post-v1.0 Deferred] nullg-mac-installer/  # Branded Swift 6.2 aurora-installer DMG + Apple notarization + Homebrew tap
+mischa-thisness/nullg/                # Unified Monorepo: Verified Cores, Runtime Plane, Lean Verifier & Distro Producer
+├── Cargo.toml                        # Stable-Rust workspace (proof-lane firewall isolated to boot/net policy crates)
+├── crates/
+│   ├── boot-policy-core/             #   Pure no_std Rust (Charon nightly-2026-11-25 -> Aeneas -> Lean 4)
+│   ├── net-policy-core/              #   Pure no_std Rust (Charon nightly-2026-11-25 -> Aeneas -> Lean 4)
+│   ├── nullg-bootctl/                #   Stable Rust: Limine + btrfs-overlayfs + aurora-limine-oneshot + nullg-update
+│   ├── nullg-login/                  #   Stable Rust: greetd greeter + fail-closed ext_session_lock_v1 lockscreen
+│   ├── nullg-opbroker/               #   Stable Rust: dedicated _opbroker socket daemon isolating OP_SERVICE_ACCOUNT_TOKEN
+│   ├── nullg-confinement/            #   Stable Rust: kernel Landlock + bwrap agent-subshell wrapper
+│   ├── nullg-wm/                     #   [Phase 1 — Deferred] Pure-Wayland Smithay compositor (post-14d burn-in)
+│   └── nullg-uki-boot/               #   [Phase 2 — Deferred] no_std Rust UEFI loader over EFI_FILE_PROTOCOL
+├── lean/
+│   ├── lakefile.toml                 #   lean4:v4.36.0 + Aeneas stdlib + nullg-verify
+│   ├── Generated/                    #   Charon + Aeneas outputs (CI drift-checked)
+│   ├── Proofs/                       #   Zero-sorry theorems for boot-policy-core & net-policy-core
+│   └── NullgVerify/                  #   Frozen static verifier TCB (`lake exe nullg-verify`)
+├── scripts/negative_controls/        #   Live nft -c -f + dual-netns drop, leanchecker/axiom audit, spec-pins
+├── gates/                            #   Physical j516s Gate 0A–0C harnesses, btrfs-overlayfs hook, templates
+├── packages/                         #   [Step 4] PKGBUILDs for nullg-* + pinned Antigravity & op fetchers
+├── overlay/                          #   [Step 4] pacman.conf, zero-NOPASSWD sudo-rs, greetd, zram, oomd, nftables
+├── catalogs/                         #   [Step 4] Upstream aurora-installer Schema-5 catalog (blocking T6031/T6034)
+├── docs/                             #   ARCHITECTURE.md, COUNCIL_AUDIT_CNL-20261207-A518.md, gates/, assets/
+├── sources.lock.json                 #   Immutable upstream commit SHA pins (replacing unpatched forks)
+├── spec-pins.sha256                  #   SHA-256 pinned specs, generated Lean, proofs, and verifier closure
+├── VERIFICATION.md                   #   Mandatory TCB & Non-Claims Table + live Verification Run Record
+└── CHANGELOG.md                      #   Keep a Changelog 1.1.0 + SemVer
 ```
 
 ---

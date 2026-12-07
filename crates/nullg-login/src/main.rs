@@ -1,0 +1,256 @@
+//! CLI entrypoint for `nullg-login` (minimal `greetd` greeter & fail-closed
+//! `ext_session_lock_v1` lockscreen).
+
+#![forbid(unsafe_code)]
+
+use nullg_login::oom::{
+    check_oom_score_adj, parse_oom_score_adj, validate_embedded_templates,
+    verify_current_process_oom_protection, TEMPLATE_GREETD_CONFIG, TEMPLATE_GREETD_SYSTEMD_DROPIN,
+    TEMPLATE_LOCK_SERVICE, TEMPLATE_PAM_GREETD,
+};
+use std::process::ExitCode;
+
+fn print_usage() {
+    eprintln!(
+        "Usage:\n  \
+         nullg-login greeter [--cmd <session_cmd>] [--sock <greetd_sock>] [--user <username>]\n  \
+         nullg-login lock [--user <username>] [--require-oom-protect] [--allow-unprotected-oom] [--no-vt-lock]\n  \
+         nullg-login check-oom [--score <int>]\n  \
+         nullg-login dump-templates"
+    );
+}
+
+fn cmd_check_oom(args: &[String]) -> ExitCode {
+    let mut score_override: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--score" => {
+                if i + 1 >= args.len() {
+                    eprintln!("nullg-login: --score requires an integer");
+                    return ExitCode::from(2);
+                }
+                score_override = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "-h" | "--help" => {
+                print_usage();
+                return ExitCode::SUCCESS;
+            }
+            other => {
+                eprintln!("nullg-login: unknown option for check-oom: {other}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    let res = if let Some(raw) = score_override {
+        parse_oom_score_adj(&raw).and_then(|s| check_oom_score_adj(s).map(|()| s))
+    } else {
+        verify_current_process_oom_protection()
+    };
+
+    match res {
+        Ok(score) => {
+            println!("PASS: oom_score_adj={score} (<= -900 required)");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("FAIL: {err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn cmd_dump_templates() -> ExitCode {
+    if let Err(err) = validate_embedded_templates() {
+        eprintln!("FAIL: template invariant check failed: {err}");
+        return ExitCode::from(1);
+    }
+    println!("=== /etc/greetd/config.toml ===\n{TEMPLATE_GREETD_CONFIG}");
+    println!("=== /etc/pam.d/greetd ===\n{TEMPLATE_PAM_GREETD}");
+    println!("=== /etc/systemd/system/greetd.service.d/10-nullg.conf ===\n{TEMPLATE_GREETD_SYSTEMD_DROPIN}");
+    println!("=== /etc/systemd/user/nullg-lock.service ===\n{TEMPLATE_LOCK_SERVICE}");
+    ExitCode::SUCCESS
+}
+
+#[cfg(target_os = "linux")]
+fn cmd_greeter(args: &[String]) -> ExitCode {
+    use nullg_login::greetd::{run_greeter_once, GreeterConfig};
+    use nullg_login::linux_sys::{connect_greetd, TtyGreeterPrompt};
+
+    let mut cfg = GreeterConfig::default();
+    let mut sock_override: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--cmd" => {
+                if i + 1 >= args.len() {
+                    eprintln!("nullg-login: --cmd requires a command");
+                    return ExitCode::from(2);
+                }
+                cfg.session_cmd = args[i + 1]
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect();
+                i += 2;
+            }
+            "--sock" => {
+                if i + 1 >= args.len() {
+                    eprintln!("nullg-login: --sock requires a socket path");
+                    return ExitCode::from(2);
+                }
+                sock_override = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--user" => {
+                if i + 1 >= args.len() {
+                    eprintln!("nullg-login: --user requires a username");
+                    return ExitCode::from(2);
+                }
+                cfg.default_username = Some(args[i + 1].clone());
+                i += 2;
+            }
+            other => {
+                eprintln!("nullg-login: unknown greeter option: {other}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    let mut client = match connect_greetd(sock_override.as_deref()) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("nullg-login: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let mut prompt = TtyGreeterPrompt;
+    match run_greeter_once(&mut client, &mut prompt, &cfg) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("nullg-login: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn cmd_greeter(_args: &[String]) -> ExitCode {
+    eprintln!("nullg-login: live greetd Unix-socket greeter requires Linux (run unit/integration tests on host)");
+    ExitCode::from(1)
+}
+
+#[cfg(target_os = "linux")]
+fn cmd_lock(args: &[String]) -> ExitCode {
+    use nullg_login::auth::PamHelperAuthBackend;
+    use nullg_login::linux_sys::{LinuxVtGuard, WaylandLockBackend};
+    use nullg_login::lock_state::{DisabledVtGuard, LockController};
+
+    let mut user = std::env::var("USER").unwrap_or_default();
+    let mut require_oom = true;
+    let mut use_vt_lock = true;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--user" => {
+                if i + 1 >= args.len() {
+                    eprintln!("nullg-login: --user requires a username");
+                    return ExitCode::from(2);
+                }
+                user = args[i + 1].clone();
+                i += 2;
+            }
+            "--require-oom-protect" => {
+                require_oom = true;
+                i += 1;
+            }
+            "--allow-unprotected-oom" => {
+                require_oom = false;
+                i += 1;
+            }
+            "--no-vt-lock" => {
+                use_vt_lock = false;
+                i += 1;
+            }
+            other => {
+                eprintln!("nullg-login: unknown lock option: {other}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    if user.is_empty() {
+        eprintln!("nullg-login: unable to determine username (pass --user <username>)");
+        return ExitCode::from(2);
+    }
+
+    if require_oom {
+        if let Err(err) = verify_current_process_oom_protection() {
+            eprintln!("nullg-login lock: refusing unprotected start: {err}");
+            return ExitCode::from(1);
+        }
+    }
+
+    let backend = match WaylandLockBackend::connect_env() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("nullg-login lock: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let auth = PamHelperAuthBackend::default();
+
+    let result = if use_vt_lock {
+        let vt = match LinuxVtGuard::open_default() {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("nullg-login lock: fail-closed (VT guard unavailable): {e}");
+                return ExitCode::from(1);
+            }
+        };
+        let mut ctrl = LockController::new(user, backend, vt, auth);
+        ctrl.run_until_unlocked()
+    } else {
+        let mut ctrl = LockController::new(user, backend, DisabledVtGuard::default(), auth);
+        ctrl.run_until_unlocked()
+    };
+
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("nullg-login lock: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn cmd_lock(_args: &[String]) -> ExitCode {
+    eprintln!("nullg-login: live ext_session_lock_v1 lockscreen requires Linux (run unit/integration tests on host)");
+    ExitCode::from(1)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(subcmd) = args.first() else {
+        print_usage();
+        return ExitCode::from(2);
+    };
+    let rest = &args[1..];
+    match subcmd.as_str() {
+        "greeter" => cmd_greeter(rest),
+        "lock" => cmd_lock(rest),
+        "check-oom" => cmd_check_oom(rest),
+        "dump-templates" => cmd_dump_templates(),
+        "-h" | "--help" | "help" => {
+            print_usage();
+            ExitCode::SUCCESS
+        }
+        other => {
+            eprintln!("nullg-login: unknown subcommand '{other}'");
+            print_usage();
+            ExitCode::from(2)
+        }
+    }
+}

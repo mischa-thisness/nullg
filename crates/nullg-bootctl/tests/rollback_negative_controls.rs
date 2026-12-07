@@ -1,0 +1,801 @@
+#![forbid(unsafe_code)]
+
+use boot_policy_core::{
+    ConfirmationBackend, EspBudget, PolicyError, J516S_ESP_TOTAL_BYTES,
+    J516S_FIXED_BASELINE_BYTES, J516S_GEN_BYTES, SCHEMA_VERSION,
+};
+use nullg_bootctl::error::BootctlError;
+use nullg_bootctl::fs_atomic::{atomic_write_file, sha256_bytes, verify_manifest_artifacts};
+use nullg_bootctl::limine::assert_zero_dtb_path;
+use nullg_bootctl::manager::{BootManager, StageRequest, UpdateRequest};
+use nullg_bootctl::schema::{
+    gen_dir_name, limine_entry_id, ConfirmationBackendJson, EspCoordinatorState,
+    GenerationManifest, ManifestProtocol, ManifestState,
+};
+use nullg_bootctl::sysops::{decode_efivar_utf16le, parse_mounted_snapper_id, SystemOps};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+static TEST_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let path = std::env::temp_dir().join(format!("nullg-bootctl-{prefix}-{pid}-{id}"));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+struct MockSystemOps {
+    budget: EspBudget,
+    simulated_gen_bytes: Option<u64>,
+    fsck_exit_code: Mutex<u32>,
+    oneshot: Mutex<Option<String>>,
+    loader_selected: Mutex<Option<String>>,
+    running_kernel: Mutex<String>,
+    modules_present: Mutex<bool>,
+    mounted_snapper: Mutex<u32>,
+    next_snapper: Mutex<u32>,
+    snapshots_ro: Mutex<bool>,
+    interactive_root: Mutex<bool>,
+    pacman_calls: Mutex<u32>,
+}
+
+impl MockSystemOps {
+    fn j516s_511mib() -> Self {
+        Self {
+            budget: EspBudget {
+                total_bytes: J516S_ESP_TOTAL_BYTES,
+                fixed_baseline_bytes: J516S_FIXED_BASELINE_BYTES,
+            },
+            simulated_gen_bytes: Some(J516S_GEN_BYTES),
+            fsck_exit_code: Mutex::new(0),
+            oneshot: Mutex::new(None),
+            loader_selected: Mutex::new(None),
+            running_kernel: Mutex::new("7.3.0-1-56-ARCH".to_owned()),
+            modules_present: Mutex::new(true),
+            mounted_snapper: Mutex::new(0),
+            next_snapper: Mutex::new(2),
+            snapshots_ro: Mutex::new(true),
+            interactive_root: Mutex::new(true),
+            pacman_calls: Mutex::new(0),
+        }
+    }
+
+    fn esp_640mib() -> Self {
+        let mut s = Self::j516s_511mib();
+        s.budget.total_bytes = 640 * 1024 * 1024;
+        s
+    }
+
+    fn set_fsck_code(&self, code: u32) {
+        *self.fsck_exit_code.lock().unwrap() = code;
+    }
+
+    fn set_mounted_snapper(&self, id: u32) {
+        *self.mounted_snapper.lock().unwrap() = id;
+    }
+
+    fn set_loader_selected(&self, entry_id: Option<&str>) {
+        *self.loader_selected.lock().unwrap() = entry_id.map(str::to_owned);
+    }
+
+    fn set_interactive_root(&self, is_root: bool) {
+        *self.interactive_root.lock().unwrap() = is_root;
+    }
+
+    fn set_running_kernel(&self, krel: &str) {
+        *self.running_kernel.lock().unwrap() = krel.to_owned();
+    }
+
+    fn current_oneshot(&self) -> Option<String> {
+        self.oneshot.lock().unwrap().clone()
+    }
+}
+
+impl SystemOps for MockSystemOps {
+    fn esp_budget(&self, _esp_dir: &Path) -> Result<EspBudget, BootctlError> {
+        Ok(self.budget)
+    }
+
+    fn measure_generation_bytes(&self, esp_dir: &Path, gen_id: u32) -> Result<u64, BootctlError> {
+        if let Some(sim) = self.simulated_gen_bytes {
+            return Ok(sim);
+        }
+        let dir = esp_dir.join("NullG").join(gen_dir_name(gen_id));
+        nullg_bootctl::fs_atomic::dir_total_bytes(&dir)
+    }
+
+    fn estimate_artifact_bytes(&self, paths: &[&Path]) -> Result<u64, BootctlError> {
+        // Still validate every source file actually exists and is non-empty!
+        for p in paths {
+            let meta = fs::metadata(p).map_err(|e| BootctlError::IntegrityFailed(e.to_string()))?;
+            if !meta.is_file() || meta.len() == 0 {
+                return Err(BootctlError::IntegrityFailed("empty artifact".to_owned()));
+            }
+        }
+        if let Some(sim) = self.simulated_gen_bytes {
+            return Ok(sim);
+        }
+        Ok(paths.iter().map(|p| fs::metadata(p).unwrap().len()).sum::<u64>() + 4096)
+    }
+
+    fn run_fsck_vfat(&self, _esp_dir: &Path) -> Result<u32, BootctlError> {
+        Ok(*self.fsck_exit_code.lock().unwrap())
+    }
+
+    fn oneshot_set(&self, entry_id: &str) -> Result<(), BootctlError> {
+        *self.oneshot.lock().unwrap() = Some(entry_id.to_owned());
+        Ok(())
+    }
+
+    fn oneshot_get(&self) -> Result<Option<String>, BootctlError> {
+        Ok(self.oneshot.lock().unwrap().clone())
+    }
+
+    fn oneshot_clear(&self) -> Result<(), BootctlError> {
+        *self.oneshot.lock().unwrap() = None;
+        Ok(())
+    }
+
+    fn read_loader_entry_selected(&self) -> Result<Option<String>, BootctlError> {
+        Ok(self.loader_selected.lock().unwrap().clone())
+    }
+
+    fn running_kernel_release(&self) -> Result<String, BootctlError> {
+        Ok(self.running_kernel.lock().unwrap().clone())
+    }
+
+    fn kernel_modules_exist(&self, _kernel_release: &str) -> bool {
+        *self.modules_present.lock().unwrap()
+    }
+
+    fn mounted_snapper_id(&self) -> u32 {
+        *self.mounted_snapper.lock().unwrap()
+    }
+
+    fn create_ro_snapshot(&self, _description: &str) -> Result<u32, BootctlError> {
+        let mut guard = self.next_snapper.lock().unwrap();
+        let id = *guard;
+        *guard += 1;
+        Ok(id)
+    }
+
+    fn verify_snapshot_ro(&self, _snapper_id: u32) -> Result<bool, BootctlError> {
+        Ok(*self.snapshots_ro.lock().unwrap())
+    }
+
+    fn run_pacman_update(&self) -> Result<(), BootctlError> {
+        *self.pacman_calls.lock().unwrap() += 1;
+        Ok(())
+    }
+
+    fn is_interactive_root(&self) -> bool {
+        *self.interactive_root.lock().unwrap()
+    }
+
+    fn current_utc_timestamp(&self) -> String {
+        "2026-12-07T12:00:00Z".to_owned()
+    }
+}
+
+/// Seed a temp ESP with valid Stage 2 `m1n1/boot.bin` + `m1n1/boot.bin.old`
+/// and confirmed baseline generation `G1` (RO Snapper snapshot #1).
+fn seed_confirmed_g1_esp(esp_dir: &Path, include_boot_old: bool) -> GenerationManifest {
+    let m1n1 = esp_dir.join("m1n1");
+    fs::create_dir_all(&m1n1).unwrap();
+    fs::write(m1n1.join("boot.bin"), b"STAGE2-ACTIVE-M1N1-PAYLOAD").unwrap();
+    if include_boot_old {
+        fs::write(m1n1.join("boot.bin.old"), b"STAGE2-FALLBACK-OLD-PAYLOAD").unwrap();
+    }
+
+    let g1_dir = esp_dir.join("NullG").join("gen-0001");
+    fs::create_dir_all(&g1_dir).unwrap();
+    let img_bytes = b"VALID-LINUX-AURORA-7.3.0-IMAGE-BYTES".repeat(64);
+    let initrd_bytes = b"VALID-INITRAMFS-WITH-OVERLAY-KO-BYTES".repeat(64);
+    fs::write(g1_dir.join("Image"), &img_bytes).unwrap();
+    fs::write(g1_dir.join("initramfs.img"), &initrd_bytes).unwrap();
+
+    let title = "NullG Gen 0001 (confirmed, RO snapshot #1)".to_owned();
+    let entry_id = limine_entry_id(&title);
+    let manifest = GenerationManifest {
+        schema_version: SCHEMA_VERSION,
+        generation_id: 1,
+        state: ManifestState::Confirmed,
+        pkgbase: "linux-aurora".to_owned(),
+        kernel_release: "7.3.0-1-56-ARCH".to_owned(),
+        protocol: ManifestProtocol::Linux,
+        esp_image_path: Some("/NullG/gen-0001/Image".to_owned()),
+        esp_image_sha256: Some(sha256_bytes(&img_bytes)),
+        esp_initramfs_path: Some("/NullG/gen-0001/initramfs.img".to_owned()),
+        esp_initramfs_sha256: Some(sha256_bytes(&initrd_bytes)),
+        esp_uki_path: None,
+        esp_uki_sha256: None,
+        root_uuid: "11111111-2222-3333-4444-555555555555".to_owned(),
+        root_subvol: "snapshots/1/snapshot".to_owned(),
+        root_ro: true,
+        snapper_id: 1,
+        limine_entry_title: title,
+        limine_entry_id: entry_id,
+        created_at_utc: "2026-12-07T00:00:00Z".to_owned(),
+        confirmed_at_utc: Some("2026-12-07T00:05:00Z".to_owned()),
+    };
+
+    let coord = EspCoordinatorState::new(1, None, ConfirmationBackend::HybridUbootvarAtomicRename);
+    fs::write(
+        g1_dir.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        esp_dir.join("NullG").join("state.json"),
+        serde_json::to_vec_pretty(&coord).unwrap(),
+    )
+    .unwrap();
+    manifest
+}
+
+fn write_source_artifacts(boot_dir: &Path, suffix: &str) -> (PathBuf, PathBuf) {
+    fs::create_dir_all(boot_dir).unwrap();
+    let kernel = boot_dir.join(format!("vmlinuz-{suffix}"));
+    let initrd = boot_dir.join(format!("initramfs-{suffix}.img"));
+    fs::write(&kernel, format!("KERNEL-IMAGE-{suffix}").repeat(128)).unwrap();
+    fs::write(&initrd, format!("INITRAMFS-CPIO-{suffix}").repeat(128)).unwrap();
+    (kernel, initrd)
+}
+
+// ============================================================================
+// 1. Exact Gate 0C v1 JSON schema compliance (GATE_0C_ROLLBACK.md lines 123-159)
+// ============================================================================
+
+#[test]
+fn gate0c_v1_json_schemas_match_spec_verbatim() {
+    let manifest_json = r#"{
+      "schema_version": 1,
+      "generation_id": 1,
+      "state": "confirmed",
+      "pkgbase": "linux-aurora",
+      "kernel_release": "7.3.0-aurora1-37-ARCH",
+      "protocol": "linux",
+      "esp_image_path": "/NullG/gen-0001/Image",
+      "esp_image_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "esp_initramfs_path": "/NullG/gen-0001/initramfs.img",
+      "esp_initramfs_sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      "esp_uki_path": null,
+      "esp_uki_sha256": null,
+      "root_uuid": "11111111-2222-3333-4444-555555555555",
+      "root_subvol": "snapshots/1/snapshot",
+      "root_ro": true,
+      "snapper_id": 1,
+      "limine_entry_title": "NullG Gen 0001 (confirmed, RO snapshot #1)",
+      "limine_entry_id": "NullG-Gen-0001--confirmed--RO-snapshot-#1-",
+      "created_at_utc": "2026-12-07T00:00:00Z",
+      "confirmed_at_utc": "2026-12-07T00:05:00Z"
+    }"#;
+
+    let mf: GenerationManifest = serde_json::from_str(manifest_json).expect("parse manifest v1");
+    assert_eq!(mf.schema_version, 1);
+    assert_eq!(mf.state, ManifestState::Confirmed);
+    assert_eq!(mf.protocol, ManifestProtocol::Linux);
+    assert_eq!(
+        limine_entry_id(&mf.limine_entry_title),
+        mf.limine_entry_id,
+        "limine_entry_id must match aurora-limine-oneshot verbatim"
+    );
+
+    let state_json = r#"{
+      "schema_version": 1,
+      "active_confirmed_generation": 1,
+      "pending_trial_generation": null,
+      "confirmation_backend": "hybrid-ubootvar-atomic-rename",
+      "max_generations": 3,
+      "min_esp_free_percent": 30
+    }"#;
+    let st: EspCoordinatorState = serde_json::from_str(state_json).expect("parse state v1");
+    assert_eq!(st.schema_version, 1);
+    assert_eq!(st.active_confirmed_generation, 1);
+    assert_eq!(st.pending_trial_generation, None);
+    assert_eq!(
+        st.confirmation_backend,
+        ConfirmationBackendJson::HybridUbootvarAtomicRename
+    );
+    assert_eq!(st.max_generations, 3);
+    assert_eq!(st.min_esp_free_percent, 30);
+}
+
+// ============================================================================
+// 2. Physical j516s 511 MiB ESP (2 slots OK, 3rd rejected) vs 640 MiB (3 slots OK)
+// ============================================================================
+
+#[test]
+fn j516s_511mib_esp_allows_2_slots_and_fails_closed_on_3rd_while_640mib_allows_3() {
+    let tmp = TempDir::new("j516s-511mib");
+    let esp = tmp.path().join("esp");
+    let boot = tmp.path().join("boot");
+    seed_confirmed_g1_esp(&esp, true);
+    let (k2, i2) = write_source_artifacts(&boot, "g2");
+    let (k3, i3) = write_source_artifacts(&boot, "g3");
+
+    let ops = MockSystemOps::j516s_511mib();
+    // Mark G1's snapshot #1 mounted so GC cannot evict G1 when testing strict 3-slot capacity.
+    ops.set_mounted_snapper(1);
+    let mgr = BootManager::new(&esp, ops);
+
+    // Staging 2nd slot (58 MiB + 58 MiB + 230 MiB baseline = 346 MiB / 511 MiB -> 32.3% free >= 30%)
+    let stage2 = mgr
+        .stage(&StageRequest {
+            pkgbase: "linux-aurora".to_owned(),
+            kernel_release: "7.3.0-1-57-ARCH".to_owned(),
+            protocol: ManifestProtocol::Linux,
+            kernel_src: Some(k2),
+            initramfs_src: Some(i2),
+            uki_src: None,
+            root_uuid: "11111111-2222-3333-4444-555555555555".to_owned(),
+            snapper_id: 2,
+            root_ro: false,
+            extra_cmdline: String::new(),
+            title_override: None,
+        })
+        .expect("2nd generation MUST fit on 511 MiB j516s ESP with >= 30% free");
+
+    assert_eq!(stage2.staged_generation_id, 2);
+    assert_eq!(stage2.default_generation_id, 1, "default_entry stays pinned to confirmed G1!");
+    assert!(stage2.pruned_generation_id.is_none());
+
+    // Confirm G2
+    mgr.sys().set_running_kernel("7.3.0-1-57-ARCH");
+    mgr.confirm(Some(2)).expect("confirm G2 succeeds");
+
+    // Attempt 3rd slot on 511 MiB ESP while G1 is mounted (not GC-eligible) -> MUST FAIL CLOSED!
+    let err = mgr
+        .stage(&StageRequest {
+            pkgbase: "linux-aurora".to_owned(),
+            kernel_release: "7.3.0-1-58-ARCH".to_owned(),
+            protocol: ManifestProtocol::Linux,
+            kernel_src: Some(k3.clone()),
+            initramfs_src: Some(i3.clone()),
+            uki_src: None,
+            root_uuid: "11111111-2222-3333-4444-555555555555".to_owned(),
+            snapper_id: 3,
+            root_ro: false,
+            extra_cmdline: String::new(),
+            title_override: None,
+        })
+        .expect_err("3rd slot on 511 MiB j516s ESP must fail closed without evicting confirmed/mounted");
+    assert_eq!(err, BootctlError::Policy(PolicyError::InsufficientEspHeadroom));
+
+    // Verify neither G1 nor confirmed G2 was evicted!
+    assert!(esp.join("NullG/gen-0001/manifest.json").is_file());
+    assert!(esp.join("NullG/gen-0002/manifest.json").is_file());
+    assert!(!esp.join("NullG/gen-0003").exists());
+
+    // Now test 640 MiB ESP: all 3 slots fit simultaneously with >= 30% free!
+    let tmp640 = TempDir::new("esp-640mib");
+    let esp640 = tmp640.path().join("esp");
+    seed_confirmed_g1_esp(&esp640, true);
+    let ops640 = MockSystemOps::esp_640mib();
+    ops640.set_mounted_snapper(1);
+    let mgr640 = BootManager::new(&esp640, ops640);
+
+    let (k2b, i2b) = write_source_artifacts(&tmp640.path().join("boot"), "g2b");
+    mgr640
+        .stage(&StageRequest {
+            pkgbase: "linux-aurora".to_owned(),
+            kernel_release: "7.3.0-1-57-ARCH".to_owned(),
+            protocol: ManifestProtocol::Linux,
+            kernel_src: Some(k2b),
+            initramfs_src: Some(i2b),
+            uki_src: None,
+            root_uuid: "11111111-2222-3333-4444-555555555555".to_owned(),
+            snapper_id: 2,
+            root_ro: false,
+            extra_cmdline: String::new(),
+            title_override: None,
+        })
+        .expect("slot 2 on 640 MiB ESP");
+    mgr640.sys().set_running_kernel("7.3.0-1-57-ARCH");
+    mgr640.confirm(Some(2)).expect("confirm slot 2 on 640 MiB");
+
+    let stage3 = mgr640
+        .stage(&StageRequest {
+            pkgbase: "linux-aurora".to_owned(),
+            kernel_release: "7.3.0-1-58-ARCH".to_owned(),
+            protocol: ManifestProtocol::Linux,
+            kernel_src: Some(k3),
+            initramfs_src: Some(i3),
+            uki_src: None,
+            root_uuid: "11111111-2222-3333-4444-555555555555".to_owned(),
+            snapper_id: 3,
+            root_ro: false,
+            extra_cmdline: String::new(),
+            title_override: None,
+        })
+        .expect("3rd slot MUST succeed on 640 MiB ESP");
+    assert_eq!(stage3.staged_generation_id, 3);
+    assert_eq!(stage3.default_generation_id, 2);
+    assert!(esp640.join("NullG/gen-0001/manifest.json").is_file());
+    assert!(esp640.join("NullG/gen-0002/manifest.json").is_file());
+    assert!(esp640.join("NullG/gen-0003/manifest.json").is_file());
+}
+
+// ============================================================================
+// 3. Corrupt G2-broken generation rollback negative control (Gate 0C Phase 3)
+// ============================================================================
+
+#[test]
+fn corrupt_g2_broken_rollback_preserves_confirmed_g1_and_stage2_old() {
+    let tmp = TempDir::new("g2-broken");
+    let esp = tmp.path().join("esp");
+    let boot = tmp.path().join("boot");
+    let g1_manifest = seed_confirmed_g1_esp(&esp, true);
+    let stage2_old_before = fs::read(esp.join("m1n1/boot.bin.old")).unwrap();
+    let (k2, i2) = write_source_artifacts(&boot, "g2-broken");
+
+    let ops = MockSystemOps::j516s_511mib();
+    let mgr = BootManager::new(&esp, ops);
+
+    // Stage G2-broken as one-shot trial with panic=3
+    let staged = mgr
+        .stage(&StageRequest {
+            pkgbase: "linux-aurora".to_owned(),
+            kernel_release: "7.3.0-1-99-BROKEN".to_owned(),
+            protocol: ManifestProtocol::Linux,
+            kernel_src: Some(k2),
+            initramfs_src: Some(i2),
+            uki_src: None,
+            root_uuid: "11111111-2222-3333-4444-555555555555".to_owned(),
+            snapper_id: 2,
+            root_ro: false,
+            extra_cmdline: "panic=3".to_owned(),
+            title_override: Some("NullG Gen 0002 Broken Trial".to_owned()),
+        })
+        .expect("staging G2-broken succeeds before corruption");
+
+    assert_eq!(staged.staged_generation_id, 2);
+    assert_eq!(staged.default_generation_id, 1);
+    assert_eq!(
+        mgr.sys().current_oneshot().as_deref(),
+        Some("NullG-Gen-0002-Broken-Trial")
+    );
+
+    // Verify rendered limine.conf pins default_entry: 1 to G1 RO snapshot and has ZERO dtb_path!
+    let limine_before = fs::read_to_string(esp.join("limine.conf")).unwrap();
+    assert_zero_dtb_path(&limine_before).expect("ZERO dtb_path");
+    assert!(limine_before.contains("default_entry: 1"));
+    assert!(limine_before.contains("ro rootflags=subvol=snapshots/1/snapshot"));
+    assert!(limine_before.contains("console=tty0 plymouth.ignore-serial-consoles"));
+    let pos_g1 = limine_before.find("/NullG Gen 0001").unwrap();
+    let pos_g2 = limine_before.find("/NullG Gen 0002 Broken Trial").unwrap();
+    assert!(pos_g1 < pos_g2, "Entry 1 (default_entry) MUST be confirmed G1!");
+
+    // Fault injection: corrupt G2's initramfs.img to 4 KiB truncated garbage!
+    fs::write(esp.join("NullG/gen-0002/initramfs.img"), vec![0xDEu8; 4096]).unwrap();
+
+    // Simulate reboot: Limine consumed & cleared LoaderEntryOneShot, G2 panicked,
+    // second boot automatically landed on default_entry: 1 (G1 RO snapshot)!
+    mgr.sys().oneshot_clear().unwrap();
+    mgr.sys()
+        .set_loader_selected(Some(&g1_manifest.limine_entry_id));
+    mgr.sys().set_running_kernel("7.3.0-1-56-ARCH");
+
+    // Attempting to confirm G2 MUST FAIL CLOSED on SHA-256 mismatch!
+    let confirm_err = mgr
+        .confirm(Some(2))
+        .expect_err("corrupt G2 initramfs must fail confirm");
+    assert!(matches!(confirm_err, BootctlError::IntegrityFailed(_)));
+
+    // Run rollback: cleans up G2-broken while G1 + m1n1/boot.bin.old stay untouched!
+    let rb = mgr.rollback().expect("rollback must cleanly remove G2-broken");
+    assert_eq!(rb.removed_trial_generation_id, 2);
+    assert_eq!(rb.active_confirmed_generation_id, 1);
+    assert!(!esp.join("NullG/gen-0002").exists(), "G2-broken must be removed");
+
+    // Confirmed G1 artifacts pass SHA-256 and m1n1/boot.bin.old is byte-identical!
+    verify_manifest_artifacts(&esp, &g1_manifest).expect("G1 artifacts intact");
+    assert_eq!(fs::read(esp.join("m1n1/boot.bin.old")).unwrap(), stage2_old_before);
+
+    let limine_after = fs::read_to_string(esp.join("limine.conf")).unwrap();
+    assert_zero_dtb_path(&limine_after).expect("ZERO dtb_path after rollback");
+    assert!(limine_after.contains("/NullG Gen 0001"));
+    assert!(!limine_after.contains("Broken Trial"));
+    assert!(mgr.sys().current_oneshot().is_none());
+}
+
+// ============================================================================
+// 4. fsck.vfat -a exit codes (0 = PASS, 1 = PASS, 2/4 = FAIL CLOSED)
+// ============================================================================
+
+#[test]
+fn fsck_vfat_exit_codes_zero_and_one_pass_two_and_four_fail_closed() {
+    let tmp = TempDir::new("fsck-codes");
+    let esp = tmp.path().join("esp");
+    let boot = tmp.path().join("boot");
+    seed_confirmed_g1_esp(&esp, true);
+    let (k2, i2) = write_source_artifacts(&boot, "fsck");
+
+    let ops = MockSystemOps::j516s_511mib();
+    // Exit 1 = dirty bit repaired -> MUST PASS!
+    ops.set_fsck_code(1);
+    let mgr = BootManager::new(&esp, ops);
+
+    let staged = mgr
+        .stage(&StageRequest {
+            pkgbase: "linux-aurora".to_owned(),
+            kernel_release: "7.3.0-1-57-ARCH".to_owned(),
+            protocol: ManifestProtocol::Linux,
+            kernel_src: Some(k2),
+            initramfs_src: Some(i2),
+            uki_src: None,
+            root_uuid: "11111111-2222-3333-4444-555555555555".to_owned(),
+            snapper_id: 2,
+            root_ro: false,
+            extra_cmdline: String::new(),
+            title_override: None,
+        })
+        .expect("fsck exit 1 (dirty bit repaired) must PASS");
+    assert_eq!(staged.fsck_exit_code, 1);
+
+    // Confirm with fsck exit 2 -> MUST FAIL CLOSED!
+    mgr.sys().set_running_kernel("7.3.0-1-57-ARCH");
+    mgr.sys().set_fsck_code(2);
+    assert_eq!(
+        mgr.confirm(Some(2)).unwrap_err(),
+        BootctlError::Policy(PolicyError::FsckFailed)
+    );
+
+    // Confirm with fsck exit 4 -> MUST FAIL CLOSED!
+    mgr.sys().set_fsck_code(4);
+    assert_eq!(
+        mgr.confirm(Some(2)).unwrap_err(),
+        BootctlError::Policy(PolicyError::FsckFailed)
+    );
+
+    // Confirm with fsck exit 0 -> MUST PASS!
+    mgr.sys().set_fsck_code(0);
+    let confirmed = mgr.confirm(Some(2)).expect("fsck exit 0 must PASS");
+    assert_eq!(confirmed.confirmed_generation_id, 2);
+    assert_eq!(confirmed.fsck_exit_code, 0);
+}
+
+// ============================================================================
+// 5. Zero dtb_path, CTXR single-UKI enforcement, and Stage 2 protection
+// ============================================================================
+
+#[test]
+fn dtb_path_ctxr_double_storage_and_stage2_protection_fail_closed() {
+    let tmp = TempDir::new("invariants");
+    let esp = tmp.path().join("esp");
+    let boot = tmp.path().join("boot");
+    seed_confirmed_g1_esp(&esp, true);
+    let (k2, i2) = write_source_artifacts(&boot, "inv");
+    let uki = boot.join("linux-aurora.efi");
+    fs::write(&uki, b"VALID-CTXR-UKI-PAYLOAD".repeat(64)).unwrap();
+
+    let mgr = BootManager::new(&esp, MockSystemOps::j516s_511mib());
+
+    // Injecting dtb_path via extra_cmdline MUST fail closed
+    let dtb_err = mgr
+        .stage(&StageRequest {
+            pkgbase: "linux-aurora".to_owned(),
+            kernel_release: "7.3.0-1-57-ARCH".to_owned(),
+            protocol: ManifestProtocol::Linux,
+            kernel_src: Some(k2.clone()),
+            initramfs_src: Some(i2.clone()),
+            uki_src: None,
+            root_uuid: "11111111-2222-3333-4444-555555555555".to_owned(),
+            snapper_id: 2,
+            root_ro: false,
+            extra_cmdline: "dtb_path: /dtbs/t6030-j516s.dtb".to_owned(),
+            title_override: None,
+        })
+        .expect_err("dtb_path must be rejected");
+    assert_eq!(dtb_err, BootctlError::Policy(PolicyError::DtbPathForbidden));
+
+    // CTXR double storage (both kernel+initrd AND uki) MUST fail closed
+    let dup_err = mgr
+        .stage(&StageRequest {
+            pkgbase: "linux-aurora".to_owned(),
+            kernel_release: "7.3.0-1-57-ARCH".to_owned(),
+            protocol: ManifestProtocol::Efi,
+            kernel_src: Some(k2),
+            initramfs_src: Some(i2),
+            uki_src: Some(uki.clone()),
+            root_uuid: "11111111-2222-3333-4444-555555555555".to_owned(),
+            snapper_id: 2,
+            root_ro: false,
+            extra_cmdline: String::new(),
+            title_override: None,
+        })
+        .expect_err("CTXR double storage must be rejected");
+    assert_eq!(
+        dup_err,
+        BootctlError::Policy(PolicyError::DuplicateArtifactOnCtxr)
+    );
+
+    // Pure CTXR M4+ Efi staging (linux.efi only) MUST succeed with zero dtb_path & image_path
+    let ctxr_ok = mgr
+        .stage(&StageRequest {
+            pkgbase: "linux-aurora".to_owned(),
+            kernel_release: "7.3.0-1-57-ARCH".to_owned(),
+            protocol: ManifestProtocol::Efi,
+            kernel_src: None,
+            initramfs_src: None,
+            uki_src: Some(uki),
+            root_uuid: "11111111-2222-3333-4444-555555555555".to_owned(),
+            snapper_id: 2,
+            root_ro: false,
+            extra_cmdline: String::new(),
+            title_override: None,
+        })
+        .expect("single-UKI CTXR staging must succeed");
+    assert_eq!(ctxr_ok.staged_generation_id, 2);
+    let limine = fs::read_to_string(esp.join("limine.conf")).unwrap();
+    assert_zero_dtb_path(&limine).unwrap();
+    assert!(limine.contains("protocol: efi"));
+    assert!(limine.contains("image_path: boot():/NullG/gen-0002/linux.efi"));
+
+    // Protected Stage 2 path refuses overwrite
+    assert!(matches!(
+        atomic_write_file(&esp.join("m1n1/boot.bin.old"), b"tamper").unwrap_err(),
+        BootctlError::ProtectedPath(_)
+    ));
+
+    // Missing m1n1/boot.bin.old fails closed in policy
+    let tmp_no_old = TempDir::new("no-boot-old");
+    let esp_no_old = tmp_no_old.path().join("esp");
+    seed_confirmed_g1_esp(&esp_no_old, false);
+    let mgr_no_old = BootManager::new(&esp_no_old, MockSystemOps::j516s_511mib());
+    let st = mgr_no_old.status().unwrap();
+    assert!(st.stage2_boot_bin_present);
+    assert!(!st.stage2_boot_old_preserved);
+    assert!(!st.state_well_formed);
+}
+
+// ============================================================================
+// 6. nullg-update privilege gate + orchestrated update + parser helpers
+// ============================================================================
+
+#[test]
+fn nullg_update_enforces_interactive_root_and_orchestrates_update() {
+    let tmp = TempDir::new("update-flow");
+    let esp = tmp.path().join("esp");
+    let boot = tmp.path().join("boot");
+    seed_confirmed_g1_esp(&esp, true);
+    let _ = write_source_artifacts(&boot, "linux-aurora");
+
+    let ops = MockSystemOps::j516s_511mib();
+    ops.set_interactive_root(false);
+    let mgr = BootManager::new(&esp, ops);
+
+    let req = UpdateRequest {
+        pkgbase: "linux-aurora".to_owned(),
+        boot_dir: boot,
+        root_uuid: "11111111-2222-3333-4444-555555555555".to_owned(),
+        protocol: ManifestProtocol::Linux,
+        skip_pacman: false,
+        kernel_release_override: Some("7.3.0-1-58-ARCH".to_owned()),
+        root_ro: false,
+        extra_cmdline: String::new(),
+    };
+
+    // Unprivileged / non-interactive invocation MUST fail closed!
+    assert!(matches!(
+        mgr.update(&req).unwrap_err(),
+        BootctlError::PrivilegeRequired(_)
+    ));
+
+    // Interactive root invocation with fsck exit 1 succeeds end-to-end!
+    mgr.sys().set_interactive_root(true);
+    mgr.sys().set_fsck_code(1);
+    let res = mgr.update(&req).expect("interactive root nullg-update succeeds");
+    assert_eq!(res.snapper_id, 2);
+    assert_eq!(res.stage.staged_generation_id, 2);
+    assert_eq!(res.stage.default_generation_id, 1);
+    assert_eq!(res.stage.fsck_exit_code, 1);
+
+    // Helper parsers: efivar UTF-16LE and /run/nullg-overlayfs/state
+    let mut raw_efivar = vec![0x06, 0x00, 0x00, 0x00]; // 4-byte EFI attrs
+    for u in "NullG-Gen-0001".encode_utf16() {
+        raw_efivar.extend_from_slice(&u.to_le_bytes());
+    }
+    raw_efivar.extend_from_slice(&0u16.to_le_bytes());
+    assert_eq!(
+        decode_efivar_utf16le(&raw_efivar).as_deref(),
+        Some("NullG-Gen-0001")
+    );
+
+    assert_eq!(
+        parse_mounted_snapper_id("mode=rollback-overlay\nlower_subvol=snapshots/7/snapshot\n"),
+        7
+    );
+    assert_eq!(
+        parse_mounted_snapper_id("mode=normal-rw\nlower_subvol=root\n"),
+        0
+    );
+}
+
+// ============================================================================
+// 7. Safe GC victim selection & fsck>=2 one-shot disarm on stage
+// ============================================================================
+
+#[test]
+fn gc_protects_confirmed_mounted_and_trial_and_stage_disarms_oneshot_on_fsck_error() {
+    let tmp = TempDir::new("gc-and-fsck-stage");
+    let esp = tmp.path().join("esp");
+    let boot = tmp.path().join("boot");
+    seed_confirmed_g1_esp(&esp, true);
+    let stage2_old_before = fs::read(esp.join("m1n1/boot.bin.old")).unwrap();
+    let (k2, i2) = write_source_artifacts(&boot, "gc2");
+
+    let ops = MockSystemOps::j516s_511mib();
+    ops.set_mounted_snapper(1);
+    let mgr = BootManager::new(&esp, ops);
+
+    // Only confirmed G1 exists -> GC must refuse!
+    assert_eq!(
+        mgr.gc_one().unwrap_err(),
+        BootctlError::Policy(PolicyError::NoSafeGcVictim)
+    );
+
+    // Stage G2 while fsck returns exit 2 -> fails closed AND disarms LoaderEntryOneShot!
+    mgr.sys().set_fsck_code(2);
+    let fsck_err = mgr
+        .stage(&StageRequest {
+            pkgbase: "linux-aurora".to_owned(),
+            kernel_release: "7.3.0-1-57-ARCH".to_owned(),
+            protocol: ManifestProtocol::Linux,
+            kernel_src: Some(k2),
+            initramfs_src: Some(i2),
+            uki_src: None,
+            root_uuid: "11111111-2222-3333-4444-555555555555".to_owned(),
+            snapper_id: 2,
+            root_ro: false,
+            extra_cmdline: String::new(),
+            title_override: None,
+        })
+        .expect_err("stage must fail closed on fsck exit 2");
+    assert_eq!(fsck_err, BootctlError::FsckFailed { exit_code: 2 });
+    assert!(
+        mgr.sys().current_oneshot().is_none(),
+        "LoaderEntryOneShot MUST be disarmed on fsck>=2 failure"
+    );
+
+    // Confirm G2 once fsck returns 0
+    mgr.sys().set_fsck_code(0);
+    mgr.sys().set_running_kernel("7.3.0-1-57-ARCH");
+    mgr.confirm(Some(2)).expect("confirm G2 succeeds");
+
+    // G1 is still mounted -> GC must STILL refuse!
+    assert_eq!(
+        mgr.gc_one().unwrap_err(),
+        BootctlError::Policy(PolicyError::NoSafeGcVictim)
+    );
+
+    // Unmount G1 snapshot -> G1 is now safe GC victim!
+    mgr.sys().set_mounted_snapper(0);
+    let pruned = mgr.gc_one().expect("G1 should now be pruned safely");
+    assert_eq!(pruned, 1);
+    assert!(!esp.join("NullG/gen-0001").exists());
+    assert!(esp.join("NullG/gen-0002/manifest.json").is_file());
+    assert_eq!(fs::read(esp.join("m1n1/boot.bin.old")).unwrap(), stage2_old_before);
+}
+

@@ -4,8 +4,12 @@
 *.webp binary
 *.ico binary
 *.woff2 binary
+*.rs text eol=lf
+*.lean text eol=lf
 *.sh text eol=lf
 *.py text eol=lf
 *.md text eol=lf
 *.json text eol=lf
 *.toml text eol=lf
+*.nft text eol=lf
+*.sha256 text eol=lf

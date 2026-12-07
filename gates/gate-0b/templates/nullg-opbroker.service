@@ -13,7 +13,7 @@
 
 [Unit]
 Description=NullG 1Password Secret Broker Daemon (_opbroker)
-Documentation=https://github.com/mischa-thisness/nullg-aurora/blob/main/docs/gates/GATE_0B_CONFINEMENT.md
+Documentation=https://github.com/mischa-thisness/nullg/blob/main/docs/gates/GATE_0B_CONFINEMENT.md
 Requires=nullg-opbroker.socket
 After=network-online.target nullg-opbroker.socket
 Wants=network-online.target

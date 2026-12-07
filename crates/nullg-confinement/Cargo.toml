@@ -1,0 +1,15 @@
+[package]
+name = "nullg-confinement"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Stable-Rust kernel Landlock and bwrap agent-subshell confinement wrapper for NullG v3.2"
+
+[[bin]]
+name = "nullg-confinement"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

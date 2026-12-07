@@ -1,0 +1,60 @@
+# NullG v3.2 _opbroker Allowlist Policy Template
+# Install to: /etc/nullg-opbroker/allowlist.toml
+# Ownership & mode on Linux: root:root 0644 (must NOT be group- or world-writable).
+#
+# Governing policy: nullg-aurora/docs/gates/GATE_0B_CONFINEMENT.md (CNL-20261207-A518)
+#
+# Notes:
+# - Only explicit 3-segment (op://<vault>/<item>/<field>) or 4-segment
+#   (op://<vault>/<item>/<section>/<field>) secret references are permitted.
+# - Wildcards (*, ?), path traversal (..), shell metacharacters, and non-read
+#   commands (op item list, op vault list, op whoami) are unconditionally denied.
+# - Browsers and Electron renderers (chromium, chrome, electron, antigravity,
+#   code, etc.) are ALWAYS hard-blocked regardless of allowlist rules.
+# - Confined agent subshells (NULLG_CONFINED=1, NoNewPrivs=1, mismatched
+#   PID/user namespaces, or sandbox cgroups) are denied fail-closed.
+
+[policy]
+# Never permit UID 0 fallback connections in production.
+allow_root_peer = false
+
+# Reject peers with NoNewPrivs: 1 in /proc/<pid>/status (all bwrap/Landlock sandboxes).
+reject_no_new_privs = true
+
+# Fail closed if /proc/<pid>/exe cannot be read (requires non-invisible /proc visibility
+# for peer UIDs, or explicit operator override if running under ProtectProc=invisible).
+require_peer_exe = true
+
+# Fail closed if /proc/<pid>/cgroup cannot be read.
+require_peer_cgroup = true
+
+# Reject peers whose PID or user namespace differs from _opbroker's host namespaces.
+require_matching_namespaces = true
+
+# Additional cgroup path substrings to deny (merged with built-in confinement patterns).
+denied_cgroup_substrings = [
+    "nullg-agent",
+    "nullg-sandbox",
+    "nullg-confined",
+    "antigravity-agent",
+    "bwrap",
+    "bubblewrap",
+]
+
+[rate_limit]
+# Per-UID token bucket: steady-state refill rate and short burst capacity.
+requests_per_minute = 10
+burst = 3
+
+# Example rule granting a specific unconfined desktop helper access to two explicit refs.
+[[rules]]
+name = "example-desktop-helper"
+allowed_uids = [1000]
+allowed_gids = [1000]
+allowed_exes = [
+    "/usr/local/bin/nullg-op-helper",
+]
+allowed_refs = [
+    "op://ExampleVault/git-signing/token",
+    "op://ExampleVault/package-publish/credentials/api-key",
+]

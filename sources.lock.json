@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "locked_at_utc": "2026-12-07T00:00:00Z",
+  "council_decision": "CNL-20261207-A518",
+  "policy": "Immutable upstream SHA pins replace unpatched upstream forks; a live patch branch is carried only when shipping an explicit NullG patch.",
+  "verification_toolchain": {
+    "charon": {
+      "upstream": "https://github.com/AeneasVerif/charon",
+      "rev": "e24d723784bbaf54f33165d3b50ef1fe056de168",
+      "rust_toolchain": "nightly-2026-11-25"
+    },
+    "aeneas": {
+      "upstream": "https://github.com/AeneasVerif/aeneas",
+      "rev": "7d2dc3990a5947c7769da8ef5e16c028fc49b592",
+      "lean_toolchain": "leanprover/lean4:v4.36.0"
+    },
+    "lean4": {
+      "upstream": "https://github.com/leanprover/lean4",
+      "tag": "v4.36.0",
+      "rev": "6cb9bf8b09f224acd014db1b28f06c7608bc102b"
+    }
+  },
+  "runtime_and_deferred_pins": {
+    "rust_stable": {
+      "upstream": "https://github.com/rust-lang/rust",
+      "rev": "2e58491e1b7ae529b8c9719bdad9bfac2b7f8d6f"
+    },
+    "smithay_phase1_deferred": {
+      "upstream": "https://github.com/Smithay/smithay",
+      "rev": "57e69728632a5bff49a1f278d5fc1559e847e57e",
+      "status": "deferred-post-burnin-2026-12-20"
+    },
+    "vane_reference_only": {
+      "upstream": "https://github.com/aurora-silicon/vane",
+      "rev": "f89c807801000f22851750c0ed27615e8e770a8b",
+      "status": "reference-non-equivalent"
+    }
+  }
+}

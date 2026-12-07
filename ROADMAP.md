@@ -1,7 +1,8 @@
 # NullG Roadmap (`ROADMAP.md`)
 
 > Governed by Executive Council Decision Record [`CNL-20261207-A518`](docs/COUNCIL_AUDIT_CNL-20261207-A518.md) (`PIVOT`, 93% confidence, `hybrid` door).  
-> **Hard Discipline:** Zero custom compositor (`nullg-wm`), custom UEFI loader (`nullg-uki-boot`), or Lean 4 proof code is written until physical hardware **Gates 0A, 0B, and 0C** pass on `Mac15,7` (`j516s` 16" MacBook Pro M3 Pro, 18 GB RAM).
+> **Hard Discipline:** Zero custom compositor (`nullg-wm`), custom UEFI loader (`nullg-uki-boot`), or Lean 4 proof code is written until physical hardware **Gates 0A, 0B, and 0C** pass on `Mac15,7` (`j516s` 16" MacBook Pro M3 Pro, 18 GB RAM).  
+> **Repository Topology:** Consolidated into a single flagship monorepo (`mischa-thisness/nullg`) with immutable upstream SHA pins in [`sources.lock.json`](sources.lock.json) replacing unpatched mirrors.
 
 ---
 
@@ -28,19 +29,21 @@
 
 ---
 
-## v0.1 — Hardened Producer, 2 Verified Lean 4 Cores & 14-Day Burn-In (Days 6–20)
+## v0.1 — Verified Core Plane, Signed Producer & 14-Day Burn-In (Days 6–20)
 
-- [ ] **Bootstrap `mischa-thisness/nullg-core` (Compilation Firewall)**
-  - `boot-policy-core` (`#![no_std]` `#![forbid(unsafe_code)]` → Charon `nightly-2026-11-25` → Aeneas `lean4:v4.36.0` → zero-`sorry` Lean 4 proofs over Gate 0C's frozen generation manifest)
-  - `net-policy-core` (`#![no_std]` `#![forbid(unsafe_code)]` → default-deny `nftables` AST compiler → Lean 4 proofs + `nft -c -f` & live namespace packet-drop negative controls)
-  - `nullg-verify` frozen Lean 4 static build/release gatekeeper (`spec-pins.sha256`, `leanchecker` axiom audit)
-  - Stable-Rust runtime binaries: `nullg-bootctl`, `nullg-update`, `nullg-login`, `nullg-opbroker`, `nullg-confinement`
-- [ ] **Build `nullg-aurora` v0.1 Signed Feed & Schema-5 Catalog**
-  - Pin immutable `alarm-aurora` snapshots in `sources.lock.json` and lockfile SHA pins replacing unpatched upstream forks
-  - Publish signed `[nullg]` pacman repo (`testing-signing` → soak → `stable-promotion`) with human-reviewed/verified SHA-256 fetcher promotion for Antigravity & `1password-cli` (zero blind cron signing)
+- [x] **Step 3 — Verified Core Plane & Stable-Rust Runtime (`2026-12-07`) — PASSED**
+  - `crates/boot-policy-core`: Zero-dep `#![no_std]` `#![forbid(unsafe_code)]` → Charon (`e24d7237`, `nightly-2026-11-25`) → Aeneas (`7d2dc399`) → `lean/Proofs/BootPolicyProofs.lean` (`leanchecker` PASS, `0 sorryAx`, `0 Lean.ofReduceBool`, standard axioms only)
+  - `crates/net-policy-core`: Zero-dep `#![no_std]` `#![forbid(unsafe_code)]` → default-deny `inet nullg_filter` AST compiler → `lean/Proofs/NetPolicyProofs.lean` (`leanchecker` PASS, `0 sorryAx`) + live `j516s` `nft -c -f` & dual-netns packet-drop negative controls PASS
+  - `lean/NullgVerify` (`lake exe nullg-verify`): Frozen Lean 4 static gatekeeper (`--self-test` 18/18 PASS, M3 Max `T6031`/`T6034` hard-blocked, pure Lean 4 SHA-256 `spec-pins.sha256` verification)
+  - Stable-Rust runtime plane: `crates/nullg-bootctl` (with `nullg-update`), `crates/nullg-login`, `crates/nullg-opbroker`, and `crates/nullg-confinement` (52/52 Linux tests, `aarch64` cross-build, 7/7 live `j516s` Gate 0B Landlock+`bwrap` escape probes PASS)
+  - Consolidated into single monorepo `mischa-thisness/nullg` with [`sources.lock.json`](sources.lock.json), [`spec-pins.sha256`](spec-pins.sha256), and [`VERIFICATION.md`](VERIFICATION.md)
+- [ ] **Step 4 — Signed `[nullg]` Feed, Schema-5 Catalog & 14-Day Physical Burn-In**
+  - Package `nullg-*` PKGBUILDs directly from `crates/` + pinned/verified upstream Antigravity & `1password-cli` fetchers (zero blind cron signing)
+  - Publish signed `[nullg]` pacman repo (`testing-signing` → soak → `stable-promotion`) gated via protected GitHub Environment
   - Generate upstream `aurora-installer` **Schema-5 OS catalog** with **hard pre-partition SoC allowlisting explicitly blocking M3 Max `T6031` & `T6034`**
-- [ ] **14-Day Physical Daily-Driver Burn-In + Mandatory Council Revisit (`2026-12-20`)**
   - Run `j516s` as daily driver for 14 consecutive days before authorizing any Phase 1/2 custom R&D or public release announcement
+- [ ] **Mandatory Council Revisit (`2026-12-20`)**
+  - Re-audit live telemetry, burn-in stability, and verification overhead (`<= 20%` weekly cap) per `CNL-20261207-A518`
 
 ---
 
@@ -56,4 +59,4 @@
 
 - [ ] **`nullg-uki-boot`:** Minimal `no_std` `aarch64-unknown-uefi` UKI/snapshot loader over U-Boot's coherent **`EFI_FILE_PROTOCOL`** scoped strictly to `LoadedImage::device_handle` (replacing raw `fatfs` block writes)
 - [ ] **`nullg-diagd` / Mesh Transport:** Optional pure-Rust post-quantum diagnostic & mesh daemon (`libcrux-ml-kem` / `SymCrypt-rs` / `russh` `mlkem768x25519-sha256`) with Lean-verified `diag-rpc-core` read-only telemetry capability isolation
-- [ ] **Post-v1.0 Branded Installer (`nullg-mac-installer`):** Fork `aurora-silicon/aurora-installer` (Swift 6.2 + Apple Developer ID notarization + Homebrew tap) only after v0.1 burn-in and public demand warrant the maintenance overhead
+- [ ] **Post-v1.0 Branded Installer (`installer/`):** Branded Swift 6.2 `aurora-installer` DMG + Apple Developer ID notarization + Homebrew tap only after v0.1 burn-in and public demand warrant the maintenance overhead

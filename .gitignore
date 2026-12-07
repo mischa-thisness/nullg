@@ -1,4 +1,11 @@
-# Build artifacts & local staging
+# Rust & Lean build artifacts
+/target/
+**/target/
+lean/.lake/
+**/lake-packages/
+*.llbc
+
+# Distro build artifacts & local staging
 out/
 build/
 tmp/
@@ -9,13 +16,16 @@ tmp/
 *.efi
 *.sig
 *.asc.local
+*.log
+*.tmp
 
-# Private signing keys & device calibration (NEVER commit)
+# Private signing keys, secrets & device calibration (NEVER commit)
 *.key
 *.pem
 *.sec
 keys/*.priv
 keys/*.secret
+service-token
 firmware-extracted/
 
 # Python & OS noise

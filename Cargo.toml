@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/boot-policy-core",
+    "crates/net-policy-core",
+    "crates/nullg-bootctl",
+    "crates/nullg-login",
+    "crates/nullg-opbroker",
+    "crates/nullg-confinement",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Mischa <360525990+mischa-thisness@users.noreply.github.com>"]
+repository = "https://github.com/mischa-thisness/nullg"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

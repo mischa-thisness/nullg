@@ -1,0 +1,18 @@
+[package]
+name = "nullg-opbroker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Stable-Rust _opbroker Unix socket 1Password secret broker daemon for NullG v3.2"
+
+[[bin]]
+name = "nullg-opbroker"
+path = "src/main.rs"
+
+[dependencies]
+zeroize = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
