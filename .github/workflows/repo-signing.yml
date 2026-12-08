@@ -149,7 +149,7 @@ jobs:
             docker run --rm --network none -v "$PWD:/src" -w /src nullg-signer \
               python3 scripts/sign_nullg_repo.py \
                 --channel testing \
-                --packages candidate/out/packages \
+                --packages candidate/packages \
                 --output out/repository \
                 --ephemeral-dry-run
           else
@@ -160,7 +160,7 @@ jobs:
                   --credentials-stdin \
                   --public-key keys/nullg-testing.asc \
                   --fingerprint-file keys/nullg-testing-fingerprint.txt \
-                  --packages candidate/out/packages \
+                  --packages candidate/packages \
                   --output out/repository
           fi
       - uses: actions/upload-artifact@v7
@@ -204,7 +204,7 @@ jobs:
                 --credentials-stdin \
                 --public-key keys/nullg-stable.asc \
                 --fingerprint-file keys/nullg-stable-fingerprint.txt \
-                --packages candidate/out/packages \
+                --packages candidate/packages \
                 --output out/repository-stable
       - uses: actions/upload-artifact@v7
         with:
