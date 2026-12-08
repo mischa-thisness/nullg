@@ -1,0 +1,25 @@
+# NullG v3.2 Dev-Only Automation — Initramfs TinySSH Socket Unit
+# Packed EXCLUSIVELY inside the initramfs at:
+#   /etc/systemd/system/nullg-initrd-tinyssh.socket
+#
+# Strictly pinned to a single private IPv4 address + port and kernel cgroup-BPF
+# peer IP allowlist; torn down automatically at initrd-switch-root.target.
+
+[Unit]
+Description=NullG Dev-Only Initramfs TinySSH Unlock Socket
+DefaultDependencies=no
+After=systemd-udevd.service
+Wants=systemd-networkd.service
+Before=initrd-switch-root.target shutdown.target
+Conflicts=initrd-switch-root.target shutdown.target
+
+[Socket]
+ListenStream=@INITRD_LOCAL_IP@:@INITRD_PORT@
+FreeBind=yes
+Accept=yes
+MaxConnections=4
+IPAddressDeny=any
+IPAddressAllow=@INITRD_PEER_IP@/32
+
+[Install]
+WantedBy=sysinit.target

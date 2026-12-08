@@ -1,0 +1,31 @@
+{
+  "_comment": "NullG v3.2 Dev-Only Lab Automation Config Example (RFC 5737 TEST-NET placeholders — copy to ~/.config/nullg-lab/config.json and fill with local private IPs)",
+  "initrd": {
+    "local_ip": "198.51.100.10",
+    "peer_ip": "198.51.100.11",
+    "prefix_len": 24,
+    "port": 2222,
+    "mac": "02:00:5e:00:53:01",
+    "driver": "r8152",
+    "identity_file": "~/.ssh/nullg-gate0-diag-ed25519",
+    "known_hosts_file": "~/.ssh/nullg-dev-initrd-known_hosts",
+    "kex_algorithms": "sntrup761x25519-sha512@openssh.com,curve25519-sha256"
+  },
+  "tb4": {
+    "local_ip": "203.0.113.1",
+    "peer_ip": "203.0.113.2",
+    "port": 22,
+    "user": "nullg",
+    "identity_file": "~/.ssh/nullg-gate0-diag-ed25519",
+    "known_hosts_file": "~/.ssh/nullg-gate0-known_hosts",
+    "kex_algorithms": "mlkem768x25519-sha256"
+  },
+  "secrets": {
+    "luks_op_ref": "",
+    "login_op_ref": ""
+  },
+  "paths": {
+    "remote_repo_dir": "~/nullg-lab-src",
+    "local_artifacts_dir": "./.nullg-lab-artifacts"
+  }
+}

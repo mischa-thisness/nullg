@@ -1,0 +1,164 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# NullG v3.2 Dev-Only Automation — mkinitcpio Install Hook: nullg-dev-initrd-ssh
+# Install to: /etc/initcpio/install/nullg-dev-initrd-ssh
+#
+# WARNING — STRICTLY OPT-IN DEV PROFILE:
+#   Packs systemd-networkd (USB Ethernet only) + TinySSH (PQ sntrup761x25519 +
+#   Ed25519 pubkey-only) + restricted /usr/lib/nullg/initrd/nullg-initrd-unlock
+#   into Aurora's systemd-based initramfs so LUKS2 (sd-encrypt) can be unlocked
+#   deterministically over wired USB Ethernet without blind HID typing.
+#
+#   Remove with gates/dev-automation/teardown-dev-automation.sh and rebuild
+#   initramfs before public image capture or burn-in freeze.
+
+build() {
+    local cfg_dir="${NULLG_INITRD_SSH_DIR:-/etc/nullg-initrd-ssh}"
+    local unlock_bin="${NULLG_INITRD_UNLOCK_BIN:-/usr/lib/nullg/initrd/nullg-initrd-unlock}"
+    local net_file="${cfg_dir}/10-nullg-initrd-usbeth.network"
+    local sock_unit="${cfg_dir}/nullg-initrd-tinyssh.socket"
+    local svc_unit="${cfg_dir}/nullg-initrd-tinyssh@.service"
+    local auth_keys="${cfg_dir}/authorized_keys"
+    local key_dir="${cfg_dir}/sshkeydir"
+
+    # Verify systemd initrd is active (Alarm Aurora 90-aurora.conf default)
+    local use_systemd=0 h
+    for h in "${HOOKS[@]:-}"; do
+        if [[ "$h" == "systemd" ]]; then
+            use_systemd=1
+            break
+        fi
+    done
+    if (( ! use_systemd )); then
+        error "nullg-dev-initrd-ssh requires the 'systemd' mkinitcpio hook (Aurora default)."
+        return 1
+    fi
+
+    # Fail closed if required rendered config or ephemeral host keys are missing
+    local req
+    for req in "${net_file}" "${sock_unit}" "${svc_unit}" "${auth_keys}"; do
+        if [[ ! -f "${req}" ]]; then
+            error "nullg-dev-initrd-ssh: missing required file: %s" "${req}"
+            return 1
+        fi
+    done
+    if [[ ! -x "${unlock_bin}" ]]; then
+        error "nullg-dev-initrd-ssh: missing executable unlock helper: %s" "${unlock_bin}"
+        return 1
+    fi
+    if [[ ! -d "${key_dir}" || ! -f "${key_dir}/ed25519.pk" || ! -f "${key_dir}/.ed25519.sk" ]]; then
+        error "nullg-dev-initrd-ssh: missing tinyssh Ed25519 host keypair in %s (run tinysshd-makekey)" "${key_dir}"
+        return 1
+    fi
+    if ! command -v tinysshd >/dev/null 2>&1; then
+        error "nullg-dev-initrd-ssh: 'tinysshd' binary not found (install package: pacman -S tinyssh)"
+        return 1
+    fi
+
+    # 1. USB Ethernet kernel modules (unconditional so autodetect never strips NIC if unplugged)
+    local mod
+    for mod in r8152 r8153_ecm cdc_ncm cdc_ether ax88179_178a usbnet mii asix; do
+        if modinfo -k "${KERNELVERSION}" "${mod}" >/dev/null 2>&1; then
+            add_module "${mod}"
+        fi
+    done
+
+    # 2. systemd-networkd in initramfs + dedicated dev USB-Ethernet .network file
+    # Wire both .service and .socket into sysinit.target.wants so networking comes
+    # up IN PARALLEL with sd-encrypt (sockets.target waits on sysinit/cryptsetup!).
+    add_systemd_unit systemd-networkd.service
+    add_systemd_unit systemd-networkd.socket
+    add_symlink \
+        /etc/systemd/system/sysinit.target.wants/systemd-networkd.service \
+        /usr/lib/systemd/system/systemd-networkd.service
+    add_symlink \
+        /etc/systemd/system/sysinit.target.wants/systemd-networkd.socket \
+        /usr/lib/systemd/system/systemd-networkd.socket
+
+    # Tear down initrd systemd-networkd cleanly before initrd-switch-root.target
+    mkdir -p "${BUILDROOT}/etc/systemd/system/systemd-networkd.service.d"
+    cat > "${BUILDROOT}/etc/systemd/system/systemd-networkd.service.d/10-nullg-initrd.conf" <<'EOF'
+[Unit]
+Conflicts=initrd-switch-root.target
+Before=initrd-switch-root.target
+EOF
+
+    add_file "${net_file}" /etc/systemd/network/10-nullg-initrd-usbeth.network 0644
+
+    # Ensure systemd-network user/group exist inside $BUILDROOT for privilege drop
+    mkdir -p "${BUILDROOT}/etc"
+    touch "${BUILDROOT}/etc/passwd" "${BUILDROOT}/etc/group" "${BUILDROOT}/etc/shadow"
+    if ! grep -q '^systemd-network:' "${BUILDROOT}/etc/passwd"; then
+        if getent passwd systemd-network >/dev/null 2>&1; then
+            getent passwd systemd-network >> "${BUILDROOT}/etc/passwd"
+        else
+            printf 'systemd-network:x:981:981:systemd Network Management:/:/usr/bin/nologin\n' >> "${BUILDROOT}/etc/passwd"
+        fi
+    fi
+    if ! grep -q '^systemd-network:' "${BUILDROOT}/etc/group"; then
+        if getent group systemd-network >/dev/null 2>&1; then
+            getent group systemd-network >> "${BUILDROOT}/etc/group"
+        else
+            printf 'systemd-network:x:981:\n' >> "${BUILDROOT}/etc/group"
+        fi
+    fi
+
+    # 3. TinySSH binary, systemd password helpers & restricted unlock entrypoint
+    add_binary "$(command -v tinysshd)" /usr/bin/tinysshd
+    add_binary /usr/lib/systemd/systemd-reply-password
+    add_binary /usr/bin/systemd-tty-ask-password-agent
+    local util
+    for util in bash awk sleep uname; do
+        if command -v "${util}" >/dev/null 2>&1; then
+            add_binary "$(command -v "${util}")"
+        fi
+    done
+    add_file "${unlock_bin}" /usr/lib/nullg/initrd/nullg-initrd-unlock 0755
+
+    # Set root's login shell INSIDE INITRAMFS ONLY to the restricted unlock entrypoint
+    if grep -q '^root:' "${BUILDROOT}/etc/passwd"; then
+        sed -i 's|^root:\([^:]*:[^:]*:[^:]*:[^:]*:[^:]*\):.*$|root:\1:/usr/lib/nullg/initrd/nullg-initrd-unlock|' "${BUILDROOT}/etc/passwd"
+    else
+        printf 'root:x:0:0:root:/root:/usr/lib/nullg/initrd/nullg-initrd-unlock\n' >> "${BUILDROOT}/etc/passwd"
+    fi
+    if ! grep -q '^root:' "${BUILDROOT}/etc/group"; then
+        printf 'root:x:0:\n' >> "${BUILDROOT}/etc/group"
+    fi
+    printf '/usr/lib/nullg/initrd/nullg-initrd-unlock\n' >> "${BUILDROOT}/etc/shells"
+
+    # 4. Ephemeral TinySSH host keypair & single-key root authorized_keys (initrd only)
+    add_dir /root 0700
+    add_dir /root/.ssh 0700
+    add_file "${auth_keys}" /root/.ssh/authorized_keys 0600
+
+    add_dir /etc/nullg-initrd-ssh 0700
+    add_dir /etc/nullg-initrd-ssh/sshkeydir 0700
+    local kf base mode
+    for kf in "${key_dir}"/* "${key_dir}"/.*; do
+        base="$(basename "${kf}")"
+        [[ "${base}" == "." || "${base}" == ".." || ! -f "${kf}" ]] && continue
+        if [[ "${base}" == .* || "${base}" == *.sk ]]; then
+            mode=0600
+        else
+            mode=0644
+        fi
+        add_file "${kf}" "/etc/nullg-initrd-ssh/sshkeydir/${base}" "${mode}"
+    done
+
+    # 5. Socket-activated TinySSH initrd systemd units (parallel to sd-encrypt,
+    #    torn down cleanly at initrd-switch-root.target)
+    add_file "${sock_unit}" /etc/systemd/system/nullg-initrd-tinyssh.socket 0644
+    add_file "${svc_unit}" /etc/systemd/system/nullg-initrd-tinyssh@.service 0644
+    add_symlink \
+        /etc/systemd/system/sysinit.target.wants/nullg-initrd-tinyssh.socket \
+        /etc/systemd/system/nullg-initrd-tinyssh.socket
+}
+
+help() {
+    cat <<'HELPEOF'
+NullG dev-only systemd initramfs hook that brings up a pinned USB Ethernet
+interface and socket-activated TinySSH (Ed25519 + post-quantum sntrup761x25519)
+restricted exclusively to LUKS2 sd-encrypt unlocking. Torn down automatically
+on initrd-switch-root.target.
+HELPEOF
+}

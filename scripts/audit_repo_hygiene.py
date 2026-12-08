@@ -38,8 +38,11 @@ ALLOWED_EMAIL_DOMAINS = (
 )
 SYSTEMD_UNIT_SUFFIXES = (
     ".service",
+    ".service.tmpl",
     ".timer",
+    ".timer.tmpl",
     ".socket",
+    ".socket.tmpl",
     ".path",
     ".target",
     ".mount",

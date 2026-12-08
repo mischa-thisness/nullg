@@ -1,0 +1,37 @@
+# NullG v3.2 Dev-Only Automation — Root-Only uinput Input Injector (`ydotoold`)
+# Target path on device: /etc/systemd/system/nullg-dev-uinput.service
+#
+# WARNING — STRICTLY OPT-IN DEV PROFILE:
+#   NEVER enable or ship in public NullG v0.1 images.
+#   Runs ydotoold strictly as root with a 0700/0600 root:root runtime socket
+#   (/run/nullg-dev-uinput/ydotool.sock). The desktop user is NEVER added to
+#   the `input` group and /dev/uinput permissions remain root-only, preserving
+#   Gate 0B desktop & agent confinement intact.
+#
+# Render with: gates/dev-automation/render-dev-automation.sh
+# Remove with: gates/dev-automation/teardown-dev-automation.sh
+
+[Unit]
+Description=NullG Dev-Only Root-Only uinput Automation Daemon (ydotoold)
+After=systemd-udevd.service
+ConditionPathExists=/usr/bin/ydotoold
+
+[Service]
+Type=simple
+User=root
+Group=root
+RuntimeDirectory=nullg-dev-uinput
+RuntimeDirectoryMode=0700
+ExecStartPre=/usr/bin/modprobe uinput
+ExecStart=/usr/bin/ydotoold --socket-path=/run/nullg-dev-uinput/ydotool.sock --socket-own=0:0 --socket-perm=0600
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=yes
+PrivateNetwork=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run/nullg-dev-uinput
+
+[Install]
+# NEVER enable in public v0.1 images; opt-in dev bring-up/testing only.
+WantedBy=multi-user.target

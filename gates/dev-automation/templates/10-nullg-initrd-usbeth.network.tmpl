@@ -1,0 +1,29 @@
+# NullG v3.2 Dev-Only Automation — Initramfs USB Ethernet Network Profile
+# Packed EXCLUSIVELY inside the initramfs at:
+#   /etc/systemd/network/10-nullg-initrd-usbeth.network
+# Stored on the host only under:
+#   /etc/nullg-initrd-ssh/10-nullg-initrd-usbeth.network
+# (Never installed into host /etc/systemd/network/ so real OS networking stays untouched.)
+#
+# WARNING — STRICTLY OPT-IN DEV PROFILE:
+#   Public NullG v0.1 images MUST NEVER pack initrd SSH or early networking.
+#   Render with: gates/dev-automation/render-dev-automation.sh
+#   Remove with: gates/dev-automation/teardown-dev-automation.sh
+
+[Match]
+@INITRD_MATCH_LINE@
+
+[Link]
+RequiredForOnline=no
+
+[Network]
+Description=NullG dev-only initramfs USB Ethernet unlock link
+Address=@INITRD_LOCAL_IP@/@INITRD_PREFIX_LEN@
+DHCP=no
+IPv6AcceptRA=no
+LinkLocalAddressing=no
+LLMNR=no
+MulticastDNS=no
+ConfigureWithoutCarrier=yes
+IPv4Forwarding=no
+IPv6Forwarding=no

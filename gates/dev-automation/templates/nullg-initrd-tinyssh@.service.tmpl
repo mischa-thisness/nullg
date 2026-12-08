@@ -1,0 +1,23 @@
+# NullG v3.2 Dev-Only Automation — Initramfs TinySSH Per-Connection Service
+# Packed EXCLUSIVELY inside the initramfs at:
+#   /etc/systemd/system/nullg-initrd-tinyssh@.service
+#
+# Uses TinySSH (-p enables post-quantum hybrid sntrup761x25519-sha512@openssh.com,
+# Ed25519-only auth, ChaCha20-Poly1305, zero passwords). Root's initrd shell is
+# restricted to /usr/lib/nullg/initrd/nullg-initrd-unlock.
+
+[Unit]
+Description=NullG Dev-Only Initramfs TinySSH Unlock Session (%i)
+DefaultDependencies=no
+After=systemd-networkd.service
+Before=initrd-switch-root.target shutdown.target
+Conflicts=initrd-switch-root.target shutdown.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/tinysshd -v -p -- /etc/nullg-initrd-ssh/sshkeydir
+StandardInput=socket
+StandardError=journal
+KillMode=control-group
+IPAddressDeny=any
+IPAddressAllow=@INITRD_PEER_IP@/32

@@ -9,6 +9,7 @@ lean/.lake/
 out/
 build/
 tmp/
+.nullg-lab-artifacts/
 *.tar.zst
 *.tar.gz
 *.img

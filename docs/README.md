@@ -35,5 +35,5 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 
 - [Physical `j516s` Gate 0A–0C Qualification Record (`2026-12-07` PASS)](gates/GATE_0A_0C_QUALIFICATION_RECORD.md)
 - [Unified Gate 0A–0C Execution Plan](gates/EXECUTION_PLAN_GATE_0A_0C.md)
-- [Gate 0A Bring-Up & Smoke Runbook](gates/GATE_0A_RUNBOOK.md) · [Gate 0B Confinement Spec](gates/GATE_0B_CONFINEMENT.md) · [Gate 0C Rollback Spec](gates/GATE_0C_ROLLBACK.md) · [Appendix A: TB4/USB4 PQ Diagnostics](gates/APPENDIX_A_TB4_DIAG.md)
+- [Gate 0A Bring-Up & Smoke Runbook](gates/GATE_0A_RUNBOOK.md) · [Gate 0B Confinement Spec](gates/GATE_0B_CONFINEMENT.md) · [Gate 0C Rollback Spec](gates/GATE_0C_ROLLBACK.md) · [Appendix A: TB4/USB4 PQ Diagnostics](gates/APPENDIX_A_TB4_DIAG.md) · [Dev-Only USB Ethernet Initrd & TB4 Automation Harness](gates/DEV_AUTOMATION_HARNESS.md)
 - [14-Day Physical `j516s` Burn-In Log (`2026-12-07` → `2026-12-20`)](burnin/BURNIN_LOG.md)

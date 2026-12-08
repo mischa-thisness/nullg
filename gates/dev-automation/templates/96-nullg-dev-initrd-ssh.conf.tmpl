@@ -1,0 +1,11 @@
+# NullG v3.2 Dev-Only Automation — mkinitcpio Drop-In for Initramfs Unlock SSH
+# Install to: /etc/mkinitcpio.conf.d/96-nullg-dev-initrd-ssh.conf
+#
+# Runs after upstream 90-aurora.conf (systemd + aurora-usb4 + sd-encrypt) and
+# NullG Gate 0C 95-nullg-overlayfs.conf (btrfs-overlayfs).
+#
+# WARNING — STRICTLY OPT-IN DEV PROFILE:
+#   Remove via gates/dev-automation/teardown-dev-automation.sh and rebuild
+#   initramfs before daily-driver freeze or public image capture.
+
+HOOKS+=(nullg-dev-initrd-ssh)

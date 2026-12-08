@@ -114,6 +114,8 @@ jobs:
         run: python3 scripts/audit_repo_hygiene.py
       - name: Syntax-check PKGBUILDs, install hooks & shell scripts
         run: |
-          for f in packages/*/PKGBUILD packages/*/*.install overlay/usr/bin/nullg-apply-firewall overlay/usr/lib/nullg/nullg-limine-efi-sync overlay/usr/lib/nullg/nullg-esp-handoff gates/gate-0b/nullg-gate0b-probe.sh scripts/burnin_snapshot.sh; do
+          for f in packages/*/PKGBUILD packages/*/*.install overlay/usr/bin/nullg-apply-firewall overlay/usr/lib/nullg/nullg-limine-efi-sync overlay/usr/lib/nullg/nullg-esp-handoff gates/gate-0b/nullg-gate0b-probe.sh gates/dev-automation/render-dev-automation.sh gates/dev-automation/teardown-dev-automation.sh gates/dev-automation/scripts/install-nullg-dev-initrd-ssh gates/dev-automation/scripts/nullg-initrd-unlock gates/dev-automation/scripts/nullg-dev-verify.sh scripts/burnin_snapshot.sh; do
             bash -n "$f"
           done
+      - name: Run dev-only automation harness self-tests
+        run: python3 gates/dev-automation/test-dev-automation.py

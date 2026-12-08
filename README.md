@@ -14,9 +14,9 @@
 
 > **Minimal Boot-to-Antigravity Arch Linux ARM (`aarch64`) distribution for Apple Silicon**, built directly on [**Aurora Silicon**](https://github.com/aurora-silicon) (`linux-aurora 7.3.0` native 16K pages, `mesa-aurora 26.3` native AGX3 GLES + Borealis Vulkan 1.4, Limine), pairing a hardened stable-Rust runtime plane (`nullg-bootctl`, `nullg-login`, `nullg-opbroker`, `nullg-confinement`, `niri`, `greetd`, `oo7`, `sudo-rs`, `ntpd-rs`, `uutils`, `fish 4`, `alacritty`) with **two Charon + Aeneas → Lean 4 (`v4.36.0`) kernel-checked policy cores** (`boot-policy-core`, `net-policy-core`), frozen static gatekeeper **`nullg-verify`**, kernel **Landlock + `bwrap`** agent-subshell confinement, and hardware-tested **LUKS2 + `btrfs-overlayfs`** read-only Snapper rollback.
 >
-> **Current Status (`2026-12-07`):** **Physical `j516s` Gates 0A, 0B, and 0C PASSED**, **Phase 0 / Step 3–4.6 verified** (`leanchecker` 5/5 modules, `772` declarations, `207` theorems, `0 sorryAx`, `0 Lean.ofReduceBool`, `22/22` `nullg-verify` self-tests, `18/18` SHA-256 spec pins, `65/65` native Linux `aarch64` Rust tests, `0%` proof churn), live GPG-signed HTTPS `[nullg]` testing feed published (`https://mischa-thisness.github.io/nullg/testing/aarch64/`), all 5 `aarch64` packages installed live on `j516s` with confirmed `gen-0002` auto-confirmation (`31% >= 30%` free ESP), live `nullg-login 0.1.0-4` greeter + `ext_session_lock_v1` lockscreen verified across cold reboot (`pam_oo7.so` + `oo7-daemon` + `Antigravity`), SGID `/usr/bin/nullg-op-read`, Landlock ABI v11 scoping + Stage 2 seccomp-BPF, and live `j516s` dual-netns `nftables` packet drops. Active 14-day physical burn-in ([`docs/burnin/BURNIN_LOG.md`](docs/burnin/BURNIN_LOG.md)) ahead of the `2026-12-20` mandatory Council revisit ([`CNL-20261207-A518`](docs/COUNCIL_AUDIT_CNL-20261207-A518.md)).
+> **Current Status (`2026-12-08`):** **Physical `j516s` Gates 0A, 0B, and 0C PASSED**, **Phase 0 / Step 3–4.6 verified** (`leanchecker` 5/5 modules, `772` declarations, `207` theorems, `0 sorryAx`, `0 Lean.ofReduceBool`, `22/22` `nullg-verify` self-tests, `18/18` SHA-256 spec pins, `65/65` native Linux `aarch64` Rust tests, `0%` proof churn), live GPG-signed HTTPS `[nullg]` testing feed published (`https://mischa-thisness.github.io/nullg/testing/aarch64/`), all 5 `aarch64` packages installed live on `j516s` with confirmed `gen-0002` auto-confirmation (`31% >= 30%` free ESP), live `nullg-login 0.1.0-4` greeter + `ext_session_lock_v1` lockscreen verified across cold reboot (`pam_oo7.so` + `oo7-daemon` + `Antigravity`), SGID `/usr/bin/nullg-op-read`, Landlock ABI v11 scoping + Stage 2 seccomp-BPF, live `j516s` dual-netns `nftables` packet drops, and an opt-in dev-only USB Ethernet initrd TinySSH + root-only `uinput` + `grim` `eDP-1` + 20 Gbps PQ TB4 lab automation harness (`7/7` self-tests PASS). Active 14-day physical burn-in ([`docs/burnin/BURNIN_LOG.md`](docs/burnin/BURNIN_LOG.md)) ahead of the `2026-12-20` mandatory Council revisit ([`CNL-20261207-A518`](docs/COUNCIL_AUDIT_CNL-20261207-A518.md)).
 
-[Why "NullG"?](#why-nullg) · [Architecture](#architecture--verification-boundary) · [Monorepo & Firewall](#monorepo-structure--compilation-firewall) · [Verified Ledger](#live-verification-ledger-2026-12-07) · [Hardware Matrix](#apple-silicon-hardware-matrix) · [Honest TCB](#formal-verification--honest-tcb) · [Reproduce](#reproduce-verification-locally)
+[Why "NullG"?](#why-nullg) · [Architecture](#architecture--verification-boundary) · [Monorepo & Firewall](#monorepo-structure--compilation-firewall) · [Lab Automation](#dev-only-lab-automation-harness) · [Verified Ledger](#live-verification-ledger-2026-12-08) · [Hardware Matrix](#apple-silicon-hardware-matrix) · [Honest TCB](#formal-verification--honest-tcb) · [Reproduce](#reproduce-verification-locally)
 
 ---
 
@@ -66,13 +66,29 @@ NullG enforces a strict **nightly / stable compilation firewall** inside one uni
 | [`scripts/negative_controls/`](scripts/negative_controls/) | Live `nft -c -f` + dual-netns packet drops, `leanchecker` + exhaustive `Lean.collectAxioms` gate, and deterministic `spec-pins.sha256` generator/verifier | Linux / `aarch64` CI + physical `j516s` |
 | [`packages/`](packages/) & [`overlay/`](overlay/) | Arch ARM PKGBUILDs (`nullg-{bootctl,login,opbroker,confinement,base}`, pinned `antigravity-bin` & PGP-verified `1password-cli-bin`) + declarative OS configs (`pacman.conf`, zero-`NOPASSWD` sudoers, `net-policy-core` `nftables.conf`, `greetd`/`pam_oo7`, `btrfs-overlayfs`, `zram`/`oomd`) | Audited by `nullg-verify`, `promote_fetcher.py` & `makepkg` on `j516s` |
 | [`catalogs/`](catalogs/) & [`.github/workflows/`](.github/workflows/) | Upstream `aurora-installer` Schema-5 OS catalog (blocking M3 Max `T6031`/`T6034`), CI verification pipeline, and protected-Environment `[nullg]` pacman repo signing (`testing-signing` → soak → `stable-promotion`) | Audited by `nullg-verify --check-catalog`, `build_schema5_catalog.py` & `sign_nullg_repo.py` |
-| [`gates/`](gates/) & [`docs/`](docs/) | Physical `j516s` Gate 0A–0C qualification record, 14-day burn-in log (`docs/burnin/BURNIN_LOG.md`), systemd-native `btrfs-overlayfs` mkinitcpio hook, and Council audit | Hardware-qualified on physical `j516s` (`2026-12-07`) |
+| [`gates/`](gates/) & [`docs/`](docs/) | Physical `j516s` Gate 0A–0C qualification record, 14-day burn-in log (`docs/burnin/BURNIN_LOG.md`), systemd-native `btrfs-overlayfs` hook, opt-in PQ TB4 diagnostics (`gates/tb4-diag/`), opt-in USB Ethernet initrd TinySSH + `grim`/`uinput` lab harness (`gates/dev-automation/`), and Council audit | Hardware-qualified on physical `j516s` + `7/7` automation self-tests |
 
 > **Deferred Scope (Explicitly Excluded in v0.1):** Custom compositor `nullg-wm` (Phase 1), custom UEFI loader `nullg-uki-boot` (Phase 2), and branded macOS DMG installer (post-v1.0) remain gated behind the 14-day daily-driver burn-in on physical `j516s` and the `2026-12-20` mandatory Council revisit.
 
 ---
 
-## Live Verification Ledger (`2026-12-07`)
+<!-- oled-neon:showcase:start -->
+## Dev-Only Lab Automation Harness
+
+<p align="center">
+  <img src="docs/assets/dev-automation.png" alt="NullG v3.2 Dev-Only USB Ethernet Initrd TinySSH + 20 Gbps PQ TB4 + Root uinput + grim eDP-1 Lab Automation" width="100%" />
+</p>
+<!-- oled-neon:showcase:end -->
+
+Because external HDMI/USB-C display outputs remain disabled upstream on `j516s` (`aura#636`) and Apple Silicon laptops lack ATX power headers, hardware HDMI KVMs degrade into blind keyboard injectors. NullG provides a strictly **opt-in, dev-only** lab harness ([`gates/dev-automation/`](gates/dev-automation/), **never** bundled in `overlay/` or public v0.1 images):
+
+- **Deterministic Pre-Boot LUKS2 Unlock:** Systemd-native `mkinitcpio` hook (`nullg-dev-initrd-ssh`) packing official Arch ARM `[extra]` `tinyssh` (`sntrup761x25519` + bare `ssh-ed25519`, `< 1 MiB` compressed) and MAC-pinned USB Ethernet (`r8152`/`cdc_ncm`) into `sysinit.target`, locked down by kernel cgroup-BPF (`IPAddressDeny=any` + `IPAddressAllow=<peer>/32`), restricted to `status`/`unlock` via `/usr/lib/systemd/systemd-reply-password 1`, and automatically torn down on `initrd-switch-root.target`.
+- **Root-Only `uinput` + Real `eDP-1` Visual Capture:** Root-only `ydotoold` (`/run/nullg-dev-uinput/ydotool.sock`, `0700`/`0600 root:root`, zero desktop `input` group access preserving `7/7` Gate 0B confinement) paired with `grim` `3456×2234` internal panel screenshots over 20 Gbps PQ TB4 (`mlkem768x25519-sha256`).
+- **One-Command Lab Orchestrator & Verified Teardown:** [`nullg-lab-runner.py`](gates/dev-automation/nullg-lab-runner.py) automates `install-target` (with `nullg-dev-guard` snapshots & TOFU-free `tinysshd-printkey` pinning), `reboot-cycle --test-lock`, `sync-build-test`, `screenshot`, and `teardown-target` (rebuilds initramfs and verifies zero residual initrd SSH or `uinput` artifacts via `lsinitcpio`). Full guide: [**`docs/gates/DEV_AUTOMATION_HARNESS.md`**](docs/gates/DEV_AUTOMATION_HARNESS.md).
+
+---
+
+## Live Verification Ledger (`2026-12-08`)
 
 Every theorem, test suite, and hardware gate below was executed and verified directly (full details in [`VERIFICATION.md`](VERIFICATION.md) and [`GATE_0A_0C_QUALIFICATION_RECORD.md`](docs/gates/GATE_0A_0C_QUALIFICATION_RECORD.md)):
 
@@ -86,6 +102,7 @@ Every theorem, test suite, and hardware gate below was executed and verified dir
 | **Step 4 Arch ARM Packaging & Repo Signer** | Physical `j516s` (`makepkg` + `sign_nullg_repo.py --ephemeral-dry-run`) | **PASS** | Built all 5 first-party `.pkg.tar.zst` packages (`0` pacman ownership conflicts, `14/14` deps installed); verified pinned fetchers (`promote_fetcher.py --audit`) & offline Ed25519 repo signing dry-run (`nullg.db` + `.sig` + `manifest.json.sig`). |
 | **`net-policy-core` Live Firewall Controls** | Physical `j516s` (`aarch64`, `nft` + unprivileged dual-netns `unshare -Urn`) | **PASS** | **7/7** compiler fail-closed rejections; **3/3** `nft -c -f` checks; all **3** live packet-drop phases PASS with kernel counters (`v0` drop `3`; `mesh` `tailscale0_accept=1, drop=2`; `diag-tb4` `diag_accept=1, drop=2`). |
 | **Stable Rust Test Suite & `aarch64` Build** | `rustc 1.100.1` (Windows + native Linux `aarch64` on `j516s`) | **PASS** | Windows **59/59 PASS**; native Linux `aarch64` **65/65 PASS** (`0` clippy warnings); all 5 first-party runtime binaries (`nullg-bootctl`, `nullg-login`, `nullg-opbroker`, `nullg-op-read`, `nullg-confinement`) built and installed live on physical `j516s` (and published signed on `https://mischa-thisness.github.io/nullg/testing/aarch64/`). |
+| **Dev-Only Lab Automation Harness** | `gates/dev-automation/test-dev-automation.py` + `audit_repo_hygiene.py` | **PASS** | **7/7** cross-platform renderer, negative-control (`from=`/RSA/public-IP/subnet/MAC rejections), `bash -n`, `teardown --dry-run`, PQ SSH command pinning, and `tinysshd-printkey` host-pinning tests PASS (`0` hygiene findings, `18/18` spec pins intact). |
 
 ---
 
@@ -134,9 +151,10 @@ python3 scripts/negative_controls/check_axioms_and_leanchecker.py
 (cd lean && lake exe nullg-verify --check-catalog ../catalogs/nullg-v0.1.schema5.json)
 (cd lean && lake exe nullg-verify --check-spec-pins ../spec-pins.sha256 --root ..)
 
-# 4. Validate Schema-5 catalog, pinned fetchers, and repo hygiene
+# 4. Validate Schema-5 catalog, pinned fetchers, dev-automation harness, and repo hygiene
 python3 catalogs/build_schema5_catalog.py --check
 python3 scripts/promote_fetcher.py --audit
+python3 gates/dev-automation/test-dev-automation.py
 python3 scripts/audit_repo_hygiene.py
 
 # 5. Run live nftables syntax & unprivileged dual-netns packet-drop negative controls (Linux)
@@ -156,6 +174,7 @@ bash scripts/negative_controls/run_nft_negative_controls.sh
 - [**Verification Boundary & Non-Claims (`VERIFICATION.md`)**](VERIFICATION.md) — Explicit TCB matrix, compilation firewall, negative controls, and live verification run record
 - [**Specification Closure Pins (`spec-pins.sha256`)**](spec-pins.sha256) & [**Upstream Toolchain Pins (`sources.lock.json`)**](sources.lock.json) — Immutable SHA-256 & upstream commit digests replacing unpatched forks
 - [**Unified Gate 0A–0C Execution Plan**](docs/gates/EXECUTION_PLAN_GATE_0A_0C.md) — Gate 0A smoke harness, Gate 0B confinement probes, and Gate 0C `btrfs-overlayfs` rollback plan
+- [**Dev-Only USB Ethernet Initrd & TB4 Lab Automation Harness**](docs/gates/DEV_AUTOMATION_HARNESS.md) — Opt-in initramfs TinySSH LUKS2 unlock, root-only `uinput`, `grim` `eDP-1` capture, and `nullg-lab-runner.py` orchestrator
 - [**14-Day Physical `j516s` Burn-In Log (`docs/burnin/BURNIN_LOG.md`)**](docs/burnin/BURNIN_LOG.md) — Daily telemetry & kill-criterion tracker ahead of the `2026-12-20` mandatory Council revisit
 - [**Execution Roadmap (`ROADMAP.md`)**](ROADMAP.md) — Gate 0A–0C & Step 3 PASS, Step 4 producer & burn-in, and Phase 1/2 upgrade caps
 - [**Release History (`CHANGELOG.md`)**](CHANGELOG.md) — Keep a Changelog 1.1.0 + SemVer
