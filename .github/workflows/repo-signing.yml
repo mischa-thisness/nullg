@@ -96,10 +96,12 @@ jobs:
             pacman -Sy --noconfirm --needed base-devel pacman-contrib zstd
             useradd -m builder
             chown -R builder:builder /src/out
-            mkdir -p /src/out/packages
-            chown builder:builder /src/out/packages
+            mkdir -p /src/out/packages /tmp/pkgwork
+            chown builder:builder /src/out/packages /tmp/pkgwork
             for pkg in nullg-bootctl nullg-login nullg-opbroker nullg-confinement nullg-base; do
-              su - builder -c "cd /src/packages/$pkg && NULLG_SOURCE_ROOT=/src NULLG_PREBUILT_DIR=/src/out/aarch64-bin PKGDEST=/src/out/packages CARCH=aarch64 makepkg -f --nodeps --skippgpcheck"
+              cp -a "/src/packages/$pkg" "/tmp/pkgwork/$pkg"
+              chown -R builder:builder "/tmp/pkgwork/$pkg"
+              su - builder -c "cd /tmp/pkgwork/$pkg && NULLG_SOURCE_ROOT=/src NULLG_PREBUILT_DIR=/src/out/aarch64-bin PKGDEST=/src/out/packages CARCH=aarch64 makepkg -f --nodeps --skippgpcheck"
             done
           '
       - uses: actions/attest-build-provenance@v2

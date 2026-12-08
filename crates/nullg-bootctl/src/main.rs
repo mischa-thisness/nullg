@@ -15,7 +15,7 @@ fn print_usage() {
          nullg-bootctl [--esp <dir>] stage --kernel <path> --initramfs <path> [--uki <path>]\n      \
              --kernel-release <rel> --pkgbase <name> --root-uuid <uuid> --snapper-id <id>\n      \
              [--root-ro] [--extra-cmdline <str>]\n  \
-         nullg-bootctl [--esp <dir>] confirm [--gen <id>]\n  \
+         nullg-bootctl [--esp <dir>] confirm [--gen <id>] [--if-pending]\n  \
          nullg-bootctl [--esp <dir>] rollback\n  \
          nullg-bootctl [--esp <dir>] gc\n  \
          nullg-bootctl [--esp <dir>] sync-limine\n  \
@@ -256,6 +256,7 @@ fn cmd_stage(mgr: &BootManager<RealSystemOps>, args: &[String]) -> ExitCode {
 
 fn cmd_confirm(mgr: &BootManager<RealSystemOps>, args: &[String]) -> ExitCode {
     let mut gen_override: Option<u32> = None;
+    let mut if_pending = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -269,9 +270,29 @@ fn cmd_confirm(mgr: &BootManager<RealSystemOps>, args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
+            "--if-pending" => {
+                if_pending = true;
+                i += 1;
+            }
             other => {
                 eprintln!("nullg-bootctl confirm: unknown option '{other}'");
                 return ExitCode::from(2);
+            }
+        }
+    }
+    if if_pending {
+        match mgr.status() {
+            Ok(report) if report.pending_trial_generation.is_none() => {
+                println!(
+                    "NO_PENDING_TRIAL (active confirmed default remains gen-{:04})",
+                    report.active_confirmed_generation
+                );
+                return ExitCode::SUCCESS;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("nullg-bootctl confirm --if-pending: status failed: {e}");
+                return ExitCode::from(1);
             }
         }
     }

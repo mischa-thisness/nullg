@@ -4,7 +4,7 @@
 
 pkgname=nullg-bootctl
 pkgver=0.1.0
-pkgrel=2
+pkgrel=3
 pkgdesc='NullG boot generation, ESP quota, and atomic update manager backed by Lean-verified boot-policy-core'
 arch=('aarch64')
 url='https://github.com/mischa-thisness/nullg'

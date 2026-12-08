@@ -12,7 +12,7 @@ ConditionPathExists=/boot/efi/NullG/state.json
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/bash -euo pipefail -c 'if /usr/bin/nullg-bootctl status --json | /usr/bin/grep -q "\"pending_trial_generation\": null"; then exit 0; fi; exec /usr/bin/nullg-bootctl confirm'
+ExecStart=/usr/bin/nullg-bootctl confirm --if-pending
 RemainAfterExit=yes
 
 [Install]

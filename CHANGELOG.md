@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (Step 4.5 Live Hardware Reboot & Signing Pipeline)
+- **`nullg-boot-confirm.service` & `nullg-bootctl confirm --if-pending` (`crates/nullg-bootctl/src/main.rs`, `overlay/usr/lib/systemd/system/nullg-boot-confirm.service`, `packages/nullg-bootctl/PKGBUILD` `0.1.0-3`):** Replaced shell/grep quoting in `ExecStart` (which systemd unescaped on confirmed boots without a pending trial) with native `nullg-bootctl confirm --if-pending`, exiting `0` cleanly when `pending_trial_generation` is `null`.
+- **`nullg-bootctl` Aurora Console Hygiene (`crates/nullg-bootctl/src/limine.rs`):** Included `quiet loglevel=3 rd.udev.log_level=3 systemd.show_status=auto` in rendered `limine.conf` cmdlines so `apple-dcp` RTKit kernel info logs do not overwrite `agreety` on `tty1`.
+- **`repo-signing.yml` Container `makepkg` `BUILDDIR`:** Copied package directories to `/tmp/pkgwork/<pkg>` owned by `builder` inside the `archlinux:latest` Docker build container.
+- **Operator Testing GPG Key Ceremony (`keys/nullg-testing.asc`, `keys/nullg-testing-fingerprint.txt`, `keys/README.md`):** Published Ed25519 testing public key (`E25C466DDCCE515ECE2E4FD03170B294B5638781`, offline certify master + 1-year signing subkey `68C0CAEE4B05602CAE558CE1F9ADB820E4BCBCAF` in protected GitHub Environment `testing-signing`), configured `stable-promotion`, and enrolled + locally signed on physical `j516s`.
+
 ### Added
 - **Phase 0 / Step 4.5 — `nullg-op-read` Packaging, `aurora-limine-update` Coexistence, Live `gen-0002` Staging, Split-Subkey Signing Audit & RSI Hardening (`CNL-20261207-A518`):**
   - **`nullg-op-read` (`crates/nullg-opbroker/src/{client.rs,bin/nullg-op-read.rs}`, `packages/nullg-opbroker/{PKGBUILD,nullg-opbroker.install}` `0.1.0-2`):** Upstreamed `#![forbid(unsafe_code)]` wire client & CLI (`--check`, `--socket`, `--timeout-ms`, `-V`/`--version`) with immediate `Zeroizing` secret buffer wiping and SGID `2755 root:nullg-opbroker` packaging (preserving `NoNewPrivs=1` fail-closed confinement inside `nullg-confinement`); live-verified on physical `j516s` against 1Password (`0` secret bytes in `journalctl`).

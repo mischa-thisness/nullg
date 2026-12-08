@@ -94,12 +94,24 @@ pub fn build_kernel_cmdline(
         root_clause,
         "console=tty0".to_owned(),
         "plymouth.ignore-serial-consoles".to_owned(),
+        "quiet".to_owned(),
+        "loglevel=3".to_owned(),
+        "rd.udev.log_level=3".to_owned(),
+        "systemd.show_status=auto".to_owned(),
     ];
 
     let trimmed_extra = extra_cmdline.trim();
     if !trimmed_extra.is_empty() {
         for tok in trimmed_extra.split_whitespace() {
-            if tok == "console=tty0" || tok == "plymouth.ignore-serial-consoles" {
+            if matches!(
+                tok,
+                "console=tty0"
+                    | "plymouth.ignore-serial-consoles"
+                    | "quiet"
+                    | "loglevel=3"
+                    | "rd.udev.log_level=3"
+                    | "systemd.show_status=auto"
+            ) {
                 continue;
             }
             if tok.contains("subvol=@") {
