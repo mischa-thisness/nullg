@@ -1,0 +1,75 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# NullG v3.2 — mkinitcpio Install Hook: nullg-luks-sso
+# Install path: /usr/lib/initcpio/install/nullg-luks-sso
+#
+# Enables single-password cold boot (LUKS2 -> greetd + pam_oo7.so -> niri)
+# without mutating upstream /usr/lib/aurora/aurora-initrd-root on the root FS:
+#   1. Packs /usr/bin/keyctl (~40 KiB compressed) into the initramfs.
+#   2. Adds KeyringMode=inherit drop-in for aurora-initrd-root.service inside
+#      $BUILDROOT so root's user keyring (@u) is accessible.
+#   3. Augments $BUILDROOT/usr/lib/aurora/aurora-initrd-root ONLY after
+#      `cryptsetup open` succeeds, storing the passphrase in root's RAM-only
+#      kernel keyring (`user:cryptsetup`, root-only mode 0x3f3f0000, 120s TTL)
+#      for pam_systemd_loadkey.so. Never caches failed attempts or touches disk.
+
+build() {
+    local target="${BUILDROOT}/usr/lib/aurora/aurora-initrd-root"
+    if [[ ! -f "${target}" ]]; then
+        return 0
+    fi
+
+    if ! command -v keyctl >/dev/null 2>&1; then
+        warning "nullg-luks-sso: keyctl not installed (install keyutils); skipping single-password keyring handoff"
+        return 0
+    fi
+
+    add_binary "$(command -v keyctl)" /usr/bin/keyctl
+
+    mkdir -p "${BUILDROOT}/usr/lib/systemd/system/aurora-initrd-root.service.d"
+    cat > "${BUILDROOT}/usr/lib/systemd/system/aurora-initrd-root.service.d/10-nullg-luks-sso.conf" <<'EOF'
+[Service]
+KeyringMode=inherit
+EOF
+
+    local marker='if printf '\''%s'\'' "$answer" | cryptsetup open --key-file=- "$ROOT_DEV" root; then'
+    if ! grep -Fq "${marker}" "${target}"; then
+        warning "nullg-luks-sso: expected cryptsetup open line not found in aurora-initrd-root; skipping patch safely"
+        return 0
+    fi
+
+    local patched="${target}.nullg-sso.tmp"
+    awk '
+    {
+        print $0
+        if (index($0, "cryptsetup open --key-file=- \"$ROOT_DEV\" root; then") > 0) {
+            print "      if command -v keyctl >/dev/null 2>&1; then"
+            print "        _nullg_kid=$(printf '\''%s'\'' \"$answer\" | keyctl padd user cryptsetup @u 2>/dev/null || true)"
+            print "        if [[ -n \"${_nullg_kid:-}\" ]]; then"
+            print "          keyctl setperm \"$_nullg_kid\" 0x3f3f0000 2>/dev/null || true"
+            print "          keyctl timeout \"$_nullg_kid\" 120 2>/dev/null || true"
+            print "        fi"
+            print "        unset _nullg_kid"
+            print "      fi"
+        }
+    }
+    ' "${target}" > "${patched}"
+
+    if ! bash -n "${patched}"; then
+        rm -f "${patched}"
+        error "nullg-luks-sso: patched aurora-initrd-root failed bash -n; aborting safely"
+        return 1
+    fi
+
+    chmod 0755 "${patched}"
+    mv -f "${patched}" "${target}"
+}
+
+help() {
+    cat <<'HELPEOF'
+Caches the verified LUKS2 passphrase in root's RAM-only kernel keyring
+(user:cryptsetup, 0x3f3f0000, 120s TTL) inside the initramfs so greetd's
+pam_systemd_loadkey.so + pam_oo7.so unlock the desktop session automatically
+without a second password prompt.
+HELPEOF
+}

@@ -103,6 +103,12 @@ pub fn validate_embedded_templates() -> Result<(), String> {
     if !TEMPLATE_GREETD_SYSTEMD_DROPIN.contains("WantedBy=graphical.target") {
         return Err("greetd drop-in missing WantedBy=graphical.target".to_owned());
     }
+    if !TEMPLATE_GREETD_SYSTEMD_DROPIN.contains("KeyringMode=inherit") {
+        return Err("greetd drop-in missing KeyringMode=inherit for LUKS SSO keyring handoff".to_owned());
+    }
+    if !TEMPLATE_PAM_GREETD.contains("pam_systemd_loadkey.so") {
+        return Err("pam.d/greetd missing pam_systemd_loadkey.so for single-password boot".to_owned());
+    }
     if !TEMPLATE_LOCK_SERVICE.contains("OOMScoreAdjust=-900") {
         return Err("nullg-lock.service missing OOMScoreAdjust=-900".to_owned());
     }

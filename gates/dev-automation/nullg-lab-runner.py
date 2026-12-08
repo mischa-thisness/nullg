@@ -18,6 +18,7 @@ import getpass
 import json
 import os
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -190,16 +191,28 @@ def build_tb4_scp_cmd(cfg: dict[str, Any], remote_path: str, local_path: Path) -
     ]
 
 
+def find_op_binary() -> str:
+    local_candidate = Path.home() / ".local" / "bin" / ("op.exe" if os.name == "nt" else "op")
+    if local_candidate.is_file():
+        return str(local_candidate)
+    found = shutil.which("op")
+    if found:
+        return found
+    raise RuntimeError("1Password CLI ('op') not found in ~/.local/bin or PATH.")
+
+
 def resolve_secret(op_ref: str, prompt_label: str, force_prompt: bool = False) -> str:
     """Resolve a passphrase without echoing, logging, or exposing it in argv."""
     if op_ref and not force_prompt:
         if not op_ref.startswith("op://"):
             raise ValueError(f"Secret reference must be an op:// URI (got invalid prefix for {prompt_label}).")
+        op_bin = find_op_binary()
         res = subprocess.run(
-            ["op", "read", op_ref],
+            [op_bin, "read", op_ref],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            timeout=30,
             check=False,
         )
         if res.returncode != 0:
@@ -222,13 +235,20 @@ def resolve_secret(op_ref: str, prompt_label: str, force_prompt: bool = False) -
 
 def run_tb4(cfg: dict[str, Any], remote_cmd: str, stdin_data: str | None = None, timeout: int = 120) -> subprocess.CompletedProcess[str]:
     cmd = build_tb4_ssh_cmd(cfg) + [remote_cmd]
-    return subprocess.run(
+    # Normalize CRLF -> LF and pass UTF-8 bytes so Windows text mode never injects \r into Linux bash/stdin
+    raw_in = stdin_data.replace("\r\n", "\n").encode("utf-8") if stdin_data is not None else None
+    raw_res = subprocess.run(
         cmd,
-        input=stdin_data,
+        input=raw_in,
         capture_output=True,
-        text=True,
         timeout=timeout,
         check=False,
+    )
+    return subprocess.CompletedProcess(
+        args=raw_res.args,
+        returncode=raw_res.returncode,
+        stdout=raw_res.stdout.decode("utf-8", errors="replace"),
+        stderr=raw_res.stderr.decode("utf-8", errors="replace"),
     )
 
 
@@ -328,13 +348,18 @@ def unlock_luks(
 
     t_unlock_start = time.monotonic()
     try:
-        res = subprocess.run(
+        raw_res = subprocess.run(
             build_initrd_ssh_cmd(cfg) + ["unlock"],
-            input=passphrase + "\n",
+            input=(passphrase.rstrip("\r\n") + "\n").encode("utf-8"),
             capture_output=True,
-            text=True,
             timeout=45,
             check=False,
+        )
+        res = subprocess.CompletedProcess(
+            args=raw_res.args,
+            returncode=raw_res.returncode,
+            stdout=raw_res.stdout.decode("utf-8", errors="replace"),
+            stderr=raw_res.stderr.decode("utf-8", errors="replace"),
         )
     finally:
         passphrase = ""
@@ -527,7 +552,11 @@ def cmd_install_target(cfg: dict[str, Any], stage_generation: bool = False) -> d
         render_flags.extend(["--driver", ic["driver"]])
 
     render_arg_str = " ".join(shlex.quote(a) for a in render_flags)
-    stage_cmd = "sudo systemd-run --wait --pipe --collect nullg-update --skip-pacman" if stage_generation else "true"
+    stage_cmd = (
+        "sudo systemd-run --wait --pipe --collect script -qec 'nullg-update --skip-pacman' /dev/null </dev/null"
+        if stage_generation
+        else "true"
+    )
 
     install_script = f"""set -euo pipefail
 GUARD_TAG=""
@@ -550,7 +579,7 @@ sudo install -o root -g root -m 0755 "$R/usr/lib/nullg/initrd/nullg-initrd-unloc
 sudo install -o root -g root -m 0644 "$R/etc/mkinitcpio.conf.d/96-nullg-dev-initrd-ssh.conf" /etc/mkinitcpio.conf.d/96-nullg-dev-initrd-ssh.conf
 sudo install -o root -g root -m 0644 "$R/etc/systemd/system/nullg-dev-uinput.service" /etc/systemd/system/nullg-dev-uinput.service
 sudo install -o root -g root -m 0755 "$R/usr/local/bin/nullg-dev-verify" /usr/local/bin/nullg-dev-verify
-if [ ! -f /etc/nullg-initrd-ssh/sshkeydir/ed25519.pk ]; then
+if ! sudo test -f /etc/nullg-initrd-ssh/sshkeydir/ed25519.pk; then
   sudo tinysshd-makekey /etc/nullg-initrd-ssh/sshkeydir
 fi
 sudo systemd-run --wait --pipe --collect mkinitcpio -P
@@ -685,11 +714,13 @@ def cmd_sync_build_test(
         timeout=120,
     )
     verify_data: Any = None
-    if verify_res.returncode == 0 and verify_res.stdout.strip():
+    if verify_res.stdout.strip():
         try:
             verify_data = json.loads(verify_res.stdout)
         except json.JSONDecodeError:
-            verify_data = {"raw": verify_res.stdout.strip()}
+            verify_data = {"raw": verify_res.stdout.strip(), "stderr": verify_res.stderr.strip()}
+    elif verify_res.stderr.strip():
+        verify_data = {"stderr": verify_res.stderr.strip()}
 
     local_shot = None
     if pull_shot:

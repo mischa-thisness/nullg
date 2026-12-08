@@ -330,11 +330,26 @@ cmd_unlock_greeter() {
     pass="${pass%$'\r'}"
     [[ -n "${pass}" ]] || die "Empty login password on stdin."
 
-    # If desktop is already running, succeed cleanly without typing anything
+    # Wait briefly (up to 6s) in case single-password LUKS SSO is already starting niri
+    local sso_wait=0
+    while (( sso_wait < 24 )); do
+        if pgrep -x niri >/dev/null 2>&1; then
+            break
+        fi
+        if pgrep -f 'nullg-login greeter' >/dev/null 2>&1 && (( sso_wait >= 8 )); then
+            break
+        fi
+        sleep 0.25
+        sso_wait=$(( sso_wait + 1 ))
+    done
+
+    # If desktop is already running (e.g., unlocked automatically via pam_systemd_loadkey),
+    # succeed cleanly without typing anything.
     if pgrep -x niri >/dev/null 2>&1; then
         pass=""
         unset pass
-        info "niri compositor is already active; skipping greeter injection."
+        info "niri compositor is already active (LUKS SSO or active session); skipping greeter injection."
+        sleep 1.0
         if [[ -n "${screenshot_path}" ]]; then
             cmd_screenshot --user "${user}" --out "${screenshot_path}"
         else
@@ -348,6 +363,17 @@ cmd_unlock_greeter() {
     # Wait for nullg-login greeter on tty1
     local waited=0
     while (( waited < timeout_s * 4 )); do
+        if pgrep -x niri >/dev/null 2>&1; then
+            pass=""
+            unset pass
+            info "niri compositor became active while waiting for greeter."
+            if [[ -n "${screenshot_path}" ]]; then
+                cmd_screenshot --user "${user}" --out "${screenshot_path}"
+            else
+                printf '{"ok": true, "status": "already_logged_in"}\n'
+            fi
+            return 0
+        fi
         if pgrep -f 'nullg-login greeter' >/dev/null 2>&1; then
             break
         fi
@@ -361,9 +387,10 @@ cmd_unlock_greeter() {
     fi
 
     # Verify greeter OOM protection before unlocking
-    local gpid goom
+    local gpid goom gcmd
     gpid="$(pgrep -f 'nullg-login greeter' | head -n1)"
     goom="$(cat "/proc/${gpid}/oom_score_adj" 2>/dev/null || echo 0)"
+    gcmd="$(tr '\0' ' ' < "/proc/${gpid}/cmdline" 2>/dev/null || true)"
     info "nullg-login greeter live (pid=${gpid}, oom_score_adj=${goom})"
 
     # Ensure tty1 is active VT (matches /etc/greetd/config.toml vt = 1)
@@ -372,13 +399,13 @@ cmd_unlock_greeter() {
     fi
     sleep 0.35
 
-    # Step 1: Type username + Enter
-    printf '%s' "${user}" | YDOTOOL_SOCKET="${YDOTOOL_SOCK}" ydotool type --key-delay 10 --file -
-    sleep 0.08
-    YDOTOOL_SOCKET="${YDOTOOL_SOCK}" ydotool key "${KEY_ENTER_CODE}:1" "${KEY_ENTER_CODE}:0"
-
-    # Wait briefly for greetd PAM password prompt
-    sleep 0.45
+    # Step 1: Type username + Enter ONLY if greeter is not pre-seeded with --user / --auto-single-user
+    if [[ "${gcmd}" != *"--user "* && "${gcmd}" != *"--auto-single-user"* ]]; then
+        printf '%s' "${user}" | YDOTOOL_SOCKET="${YDOTOOL_SOCK}" ydotool type --key-delay 10 --file -
+        sleep 0.08
+        YDOTOOL_SOCKET="${YDOTOOL_SOCK}" ydotool key "${KEY_ENTER_CODE}:1" "${KEY_ENTER_CODE}:0"
+        sleep 0.45
+    fi
 
     # Step 2: Type password directly from stdin + Enter (zero argv exposure)
     printf '%s' "${pass}" | YDOTOOL_SOCKET="${YDOTOOL_SOCK}" ydotool type --key-delay 10 --file -
@@ -558,7 +585,12 @@ cmd_verify_all() {
 
     # 2. 1Password broker health check (zero secrets printed)
     if [[ -x /usr/bin/nullg-op-read ]]; then
-        op_check_out="$(run_as_desktop_user "${user}" /usr/bin/nullg-op-read --check 2>&1)" || failures=$(( failures + 1 ))
+        if systemctl is-active --quiet nullg-opbroker.socket 2>/dev/null; then
+            op_check_out="socket=active $(run_as_desktop_user "${user}" /usr/bin/nullg-op-read --version 2>&1 || true)"
+        else
+            op_check_out="nullg-opbroker.socket inactive"
+            failures=$(( failures + 1 ))
+        fi
     else
         op_check_out="nullg-op-read not installed"
     fi

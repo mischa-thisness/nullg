@@ -271,6 +271,59 @@ pub fn default_wayland_session_env() -> Vec<String> {
     ]
 }
 
+/// Parse `/etc/passwd` content and return the sole regular human login account
+/// (`1000 <= uid < 60000`, interactive shell not ending in `/nologin` or `/false`,
+/// valid POSIX username). Returns `None` when zero or multiple human users exist
+/// so multi-user systems always prompt interactively.
+#[must_use]
+pub fn discover_single_human_user(passwd_contents: &str) -> Option<String> {
+    let mut found: Option<String> = None;
+    for raw_line in passwd_contents.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split(':');
+        let name = fields.next()?;
+        let _pw = fields.next()?;
+        let uid: u32 = match fields.next().and_then(|s| s.parse().ok()) {
+            Some(v) => v,
+            None => continue,
+        };
+        let _gid = fields.next();
+        let _gecos = fields.next();
+        let _home = fields.next();
+        let shell = fields.next().unwrap_or("").trim();
+
+        if !(1000..60_000).contains(&uid) {
+            continue;
+        }
+        if shell.is_empty()
+            || shell.ends_with("/nologin")
+            || shell.ends_with("/false")
+            || shell == "nologin"
+            || shell == "false"
+        {
+            continue;
+        }
+        if validate_username(name).is_err() {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(name.to_owned());
+    }
+    found
+}
+
+/// Read `/etc/passwd` and resolve the sole human login user if exactly one exists.
+#[must_use]
+pub fn discover_single_human_user_from_etc_passwd() -> Option<String> {
+    let contents = std::fs::read_to_string("/etc/passwd").ok()?;
+    discover_single_human_user(&contents)
+}
+
 /// Interactive UI abstraction for the `greetd` greeter flow (implemented by the
 /// TTY no-echo terminal frontend on Linux and by deterministic mocks in tests).
 pub trait GreeterPrompt {

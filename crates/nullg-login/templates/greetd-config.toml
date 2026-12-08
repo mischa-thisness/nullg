@@ -2,10 +2,12 @@
 # Install path: /etc/greetd/config.toml
 # Boot target: graphical.target (required so greetd + pam_oo7.so unlocks oo7-daemon at login)
 # Policy: Password-only v0 login (no Touch ID); pure Wayland niri-session (zero XWayland).
+# Single-user SSO: --auto-single-user assumes the sole human UID (1000..60000) when only
+# one exists and consumes the ephemeral LUKS2 kernel keyring token via pam_systemd_loadkey.
 
 [terminal]
 vt = 1
 
 [default_session]
-command = "/usr/bin/nullg-login greeter --cmd niri-session"
+command = "/usr/bin/nullg-login greeter --cmd niri-session --auto-single-user"
 user = "greeter"

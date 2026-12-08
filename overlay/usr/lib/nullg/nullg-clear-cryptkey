@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# NullG v3.2 — Immediate post-login kernel keyring wipe for single-password boot
+# Install path: /usr/lib/nullg/nullg-clear-cryptkey
+#
+# Invoked by pam_exec.so in /etc/pam.d/greetd on PAM_TYPE=open_session.
+# Revokes the ephemeral 'cryptsetup' token from root's kernel user keyring (@u)
+# immediately after pam_unix + pam_oo7 have unlocked the session, ensuring that
+# subsequent logouts and lockscreens always require password authentication.
+
+[ "${PAM_TYPE:-}" = "open_session" ] || exit 0
+# Do NOT revoke when greetd opens the temporary 'greeter' TTY session;
+# revoke only once the real user session has authenticated and opened.
+[ "${PAM_USER:-}" != "greeter" ] || exit 0
+[ "${PAM_USER:-}" != "root" ] || exit 0
+
+if [ -x /usr/bin/keyctl ]; then
+    key_id="$(/usr/bin/keyctl search @u user cryptsetup 2>/dev/null || true)"
+    if [ -n "${key_id}" ]; then
+        /usr/bin/keyctl revoke "${key_id}" 2>/dev/null || true
+    fi
+fi
+exit 0

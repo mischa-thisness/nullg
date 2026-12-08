@@ -1049,3 +1049,55 @@ fn oled_lock_frame_renderer_dimensions_and_non_echo_dot_states() {
     write_lock_frame(&mut tiny, 8, 8, LockVisualStatus::FailedClosed).expect("render tiny");
     assert_eq!(tiny.len(), 8 * 8 * 4);
 }
+
+#[test]
+fn discover_single_human_user_handles_single_zero_and_multi_user_passwd() {
+    use nullg_login::greetd::discover_single_human_user;
+
+    let single = "\
+root:x:0:0:root:/root:/usr/bin/bash
+greeter:x:966:966:greetd:/var/lib/greetd:/usr/bin/nologin
+_opbroker:x:965:965:opbroker:/nonexistent:/usr/bin/nologin
+nobody:x:65534:65534:Nobody:/:/usr/bin/nologin
+svc1001:x:1001:1001:Service:/var/empty:/usr/bin/false
+alice:x:1000:1000:Alice:/home/alice:/usr/bin/fish
+";
+    assert_eq!(discover_single_human_user(single), Some("alice".to_owned()));
+
+    let multi = format!("{single}bob:x:1002:1002:Bob:/home/bob:/usr/bin/bash\n");
+    assert_eq!(
+        discover_single_human_user(&multi),
+        None,
+        "multi-user hosts must prompt interactively"
+    );
+
+    let none = "\
+root:x:0:0:root:/root:/usr/bin/bash
+nobody:x:65534:65534:Nobody:/:/usr/bin/nologin
+";
+    assert_eq!(discover_single_human_user(none), None);
+}
+
+#[test]
+fn greeter_zero_prompt_luks_sso_starts_session_immediately() {
+    let mut transport = MockGreetdTransport::new(vec![Response::Success, Response::Success]);
+    let mut client = GreetdClient::new(&mut transport);
+    let mut prompt = MockPrompt::new(vec![], vec![]);
+    let cfg = GreeterConfig {
+        default_username: Some("alice".to_owned()),
+        ..GreeterConfig::default()
+    };
+
+    run_greeter_once(&mut client, &mut prompt, &cfg)
+        .expect("immediate PAM success from pam_systemd_loadkey must start session with zero prompts");
+
+    assert_eq!(transport.sent_requests.len(), 2);
+    assert!(matches!(
+        &transport.sent_requests[0],
+        Request::CreateSession { username } if username == "alice"
+    ));
+    assert!(matches!(
+        &transport.sent_requests[1],
+        Request::StartSession { cmd, .. } if *cmd == vec!["niri-session".to_owned()]
+    ));
+}

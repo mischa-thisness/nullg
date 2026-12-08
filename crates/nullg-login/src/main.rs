@@ -13,7 +13,7 @@ use std::process::ExitCode;
 fn print_usage() {
     eprintln!(
         "Usage:\n  \
-         nullg-login greeter [--cmd <session_cmd>] [--sock <greetd_sock>] [--user <username>]\n  \
+         nullg-login greeter [--cmd <session_cmd>] [--sock <greetd_sock>] [--user <username>] [--auto-single-user]\n  \
          nullg-login lock [--user <username>] [--require-oom-protect] [--allow-unprotected-oom] [--require-vt-lock] [--no-vt-lock]\n  \
          nullg-login check-oom [--score <int>]\n  \
          nullg-login dump-templates"
@@ -76,11 +76,14 @@ fn cmd_dump_templates() -> ExitCode {
 
 #[cfg(target_os = "linux")]
 fn cmd_greeter(args: &[String]) -> ExitCode {
-    use nullg_login::greetd::{run_greeter_once, GreeterConfig};
+    use nullg_login::greetd::{
+        discover_single_human_user_from_etc_passwd, run_greeter_once, GreeterConfig,
+    };
     use nullg_login::linux_sys::{connect_greetd, TtyGreeterPrompt};
 
     let mut cfg = GreeterConfig::default();
     let mut sock_override: Option<String> = None;
+    let mut auto_single_user = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -111,11 +114,19 @@ fn cmd_greeter(args: &[String]) -> ExitCode {
                 cfg.default_username = Some(args[i + 1].clone());
                 i += 2;
             }
+            "--auto-single-user" => {
+                auto_single_user = true;
+                i += 1;
+            }
             other => {
                 eprintln!("nullg-login: unknown greeter option: {other}");
                 return ExitCode::from(2);
             }
         }
+    }
+
+    if auto_single_user && cfg.default_username.is_none() {
+        cfg.default_username = discover_single_human_user_from_etc_passwd();
     }
 
     let mut prompt = TtyGreeterPrompt;

@@ -19,5 +19,6 @@ ExecStart=/usr/bin/tinysshd -v -p -- /etc/nullg-initrd-ssh/sshkeydir
 StandardInput=socket
 StandardError=journal
 KillMode=control-group
+SuccessExitStatus=0 111 143 SIGTERM SIGPIPE
 IPAddressDeny=any
 IPAddressAllow=@INITRD_PEER_IP@/32

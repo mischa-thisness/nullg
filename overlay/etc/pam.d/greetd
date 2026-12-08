@@ -1,10 +1,14 @@
 #%PAM-1.0
 # NullG v3.2 — PAM stack for greetd (graphical.target)
 # Install path: /etc/pam.d/greetd
-# Ensures pam_oo7.so unlocks the Rust Secret Service (oo7-daemon) automatically at
-# password login so Chromium/Antigravity (--password-store=gnome-libsecret) never deadlock.
+# Single-password boot: pam_systemd_loadkey.so reads the RAM-only kernel keyring
+# 'cryptsetup' token cached on successful LUKS2 unlock (120s TTL) so pam_unix.so
+# (try_first_pass) and pam_oo7.so unlock niri + oo7-daemon automatically without
+# a second prompt. nullg-clear-cryptkey revokes the kernel key immediately upon
+# session open so logout and lockscreen always require password authentication.
 
 auth       requisite    pam_nologin.so
+-auth      optional     pam_systemd_loadkey.so
 auth       include      system-local-login
 -auth      optional     pam_oo7.so
 
@@ -15,3 +19,4 @@ password   include      system-local-login
 
 session    include      system-local-login
 -session   optional     pam_oo7.so auto_start
+-session   optional     pam_exec.so quiet /usr/lib/nullg/nullg-clear-cryptkey
