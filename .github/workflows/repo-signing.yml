@@ -220,7 +220,8 @@ jobs:
           PY
 
           # Independently verify every .sig file against committed keys/nullg-testing.asc
-          VERIFY_HOME="$(mktemp -d -m 0700)"
+          VERIFY_HOME="$(mktemp -d)"
+          chmod 0700 "$VERIFY_HOME"
           trap 'gpgconf --homedir "$VERIFY_HOME" --kill gpg-agent || true; rm -rf "$VERIFY_HOME"' EXIT
           gpg --no-options --homedir "$VERIFY_HOME" --batch --import keys/nullg-testing.asc
           SIG_COUNT=0

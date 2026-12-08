@@ -24,7 +24,8 @@ Run in an isolated temporary `GNUPGHOME` (`0700`, RAM-backed `/tmp` or encrypted
 
 ```bash
 set -euo pipefail
-CEREMONY_DIR="$(mktemp -d -m 0700 /tmp/nullg-key-ceremony-XXXXXX)"
+CEREMONY_DIR="$(mktemp -d /tmp/nullg-key-ceremony-XXXXXX)"
+chmod 0700 "$CEREMONY_DIR"
 trap 'gpgconf --homedir "$CEREMONY_DIR" --kill gpg-agent || true; rm -rf "$CEREMONY_DIR"' EXIT
 export GNUPGHOME="$CEREMONY_DIR"
 
