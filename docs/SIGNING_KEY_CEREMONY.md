@@ -58,13 +58,8 @@ gpg --no-options --batch --pinentry-mode loopback --passphrase-file "$CEREMONY_D
   --armor --export-secret-keys "$MASTER_FPR" > "$CEREMONY_DIR/nullg-testing-master-OFFLINE-BACKUP.asc"
 gpg --no-options --batch --pinentry-mode loopback --passphrase-file "$CEREMONY_DIR/passphrase" \
   --armor --export-secret-subkeys "$MASTER_FPR" > "$CEREMONY_DIR/nullg-testing-subkey-CI.asc"
-gpg --no-options --batch --pinentry-mode loopback --passphrase-file "$CEREMONY_DIR/passphrase" \
-  --command-fd 0 --status-fd 2 --gen-revoke "$MASTER_FPR" <<'REV' > "$CEREMONY_DIR/nullg-testing-revoke.asc"
-y
-0
-NullG testing signing key pre-generated revocation certificate
-y
-REV
+# GnuPG 2.1+ automatically pre-generates the signed revocation certificate here:
+cp "$CEREMONY_DIR/openpgp-revocs.d/${MASTER_FPR}.rev" "$CEREMONY_DIR/nullg-testing-revoke.asc"
 ```
 
 ---
@@ -75,12 +70,14 @@ REV
    - Store `nullg-testing-master-OFFLINE-BACKUP.asc`, `nullg-testing-revoke.asc`, and `passphrase` in your offline hardware backup / 1Password vault (`Bot` or personal offline backup). **Never commit any of these files to git.**
 2. **Create Protected GitHub Environments (`testing-signing` & `stable-promotion`):**
    ```bash
-   # Create `testing-signing` environment restricted to `main` branch with Mischa as required reviewer
+   # Create `testing-signing` and `stable-promotion` environments restricted strictly to `main` with Mischa as required reviewer
    USER_ID="$(gh api user --jq .id)"
-   gh api --method PUT repos/mischa-thisness/nullg/environments/testing-signing \
-     -f deployment_branch_policy[protected_branches]=true \
-     -f deployment_branch_policy[custom_branch_policies]=false \
-     -F reviewers[][type]=User -F reviewers[][id]="$USER_ID"
+   for ENV_NAME in testing-signing stable-promotion; do
+     jq -n --argjson uid "$USER_ID" '{reviewers:[{type:"User",id:$uid}],deployment_branch_policy:{protected_branches:false,custom_branch_policies:true}}' |
+       gh api --method PUT "repos/mischa-thisness/nullg/environments/${ENV_NAME}" --input -
+     gh api --method POST "repos/mischa-thisness/nullg/environments/${ENV_NAME}/deployment-branch-policies" \
+       -f name=main -f type=branch
+   done
 
    # Upload ONLY the signing subkey + passphrase to `testing-signing`
    gh secret set NULLG_TESTING_SIGNING_KEY --repo mischa-thisness/nullg --env testing-signing < "$CEREMONY_DIR/nullg-testing-subkey-CI.asc"
