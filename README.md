@@ -147,9 +147,12 @@ bash scripts/negative_controls/run_nft_negative_controls.sh
 
 ## Documentation
 
+- [**Documentation, Council & Research Index (`docs/README.md`)**](docs/README.md) — Complete directory of Council verdicts, Deep Research dossiers, architecture specs, and gate records
 - [**Physical `j516s` Gate 0A–0C Qualification Record**](docs/gates/GATE_0A_0C_QUALIFICATION_RECORD.md) — Empirical PASS evidence across all three entry gates (`2026-12-07`)
 - [**Architecture & Design Specification (v3.2)**](docs/ARCHITECTURE.md) — Full stack, BOM, 2-core verification plan, and Appendix A TB4/USB4 PQ bring-up harness
 - [**Executive Council Audit (`CNL-20261207-A518`)**](docs/COUNCIL_AUDIT_CNL-20261207-A518.md) — 7-seat adversarial deliberation, 6 primary-source tie-breakers, fault-line rulings, and armed kill criteria
+- [**Executive Council Phase 1 & `nullg-vane` Ruling (`CNL-20261207-3370`)**](docs/council/CNL-20261207-3370_phase1_physproof_nullg_tacit.md) & [**Tacit Research Dossier (`DR-20261206-TACIT`)**](docs/research/DR-20261206-TACIT_tacit_research_physproof_nullg.md) — Formal superoptimization audit & `nullg-vane` H16/H17 freeze gate
+- [**Archived `v0.1` Exploratory Blueprint (Superseded)**](docs/blueprints/2026-12-06_nullg_v0_1_superseded_blueprint.md) — Pre-Council exploratory blueprint preserved for provenance
 - [**Verification Boundary & Non-Claims (`VERIFICATION.md`)**](VERIFICATION.md) — Explicit TCB matrix, compilation firewall, negative controls, and live verification run record
 - [**Specification Closure Pins (`spec-pins.sha256`)**](spec-pins.sha256) & [**Upstream Toolchain Pins (`sources.lock.json`)**](sources.lock.json) — Immutable SHA-256 & upstream commit digests replacing unpatched forks
 - [**Unified Gate 0A–0C Execution Plan**](docs/gates/EXECUTION_PLAN_GATE_0A_0C.md) — Gate 0A smoke harness, Gate 0B confinement probes, and Gate 0C `btrfs-overlayfs` rollback plan
