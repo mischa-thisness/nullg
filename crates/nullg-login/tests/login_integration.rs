@@ -1101,3 +1101,145 @@ fn greeter_zero_prompt_luks_sso_starts_session_immediately() {
         Request::StartSession { cmd, .. } if *cmd == vec!["niri-session".to_owned()]
     ));
 }
+
+// ============================================================================
+// 6. Zero-shell PAM cryptkey revocation & pure-Rust initrd unlock tests
+// ============================================================================
+
+struct MockKeyring {
+    serial: Option<i32>,
+    revoked: Mutex<Vec<i32>>,
+    fail_revoke: bool,
+}
+
+impl nullg_login::cryptkey::KeyringBackend for MockKeyring {
+    fn find_user_key(&self, key_type: &str, desc: &str) -> Option<i32> {
+        assert_eq!(key_type, "user");
+        assert_eq!(desc, "cryptsetup");
+        self.serial
+    }
+
+    fn revoke_key(&self, serial: i32) -> Result<(), String> {
+        if self.fail_revoke {
+            return Err("EPERM".to_owned());
+        }
+        self.revoked.lock().unwrap().push(serial);
+        Ok(())
+    }
+}
+
+#[test]
+fn clear_cryptkey_protects_greeter_and_root_and_revokes_human_open_session() {
+    use auth_policy_core::CryptkeyAction;
+    use nullg_login::cryptkey::run_clear_cryptkey;
+
+    let passwd = "\
+root:x:0:0:root:/root:/usr/bin/bash
+greeter:x:960:960:greetd:/var/lib/greetd:/usr/bin/nologin
+alice:x:1000:1000:Alice:/home/alice:/usr/bin/fish
+nobody:x:65534:65534:Nobody:/:/usr/bin/nologin
+";
+
+    let kr = MockKeyring {
+        serial: Some(4242),
+        revoked: Mutex::new(Vec::new()),
+        fail_revoke: false,
+    };
+
+    // Greeter session open MUST NOT revoke cryptsetup (eliminates premature wipe race).
+    assert_eq!(
+        run_clear_cryptkey(Some("open_session"), Some("greeter"), passwd, &kr).unwrap(),
+        CryptkeyAction::Keep
+    );
+    // Root and nobody MUST NOT revoke.
+    assert_eq!(
+        run_clear_cryptkey(Some("open_session"), Some("root"), passwd, &kr).unwrap(),
+        CryptkeyAction::Keep
+    );
+    assert_eq!(
+        run_clear_cryptkey(Some("open_session"), Some("nobody"), passwd, &kr).unwrap(),
+        CryptkeyAction::Keep
+    );
+    // Non-open_session hooks for human user MUST NOT revoke.
+    assert_eq!(
+        run_clear_cryptkey(Some("close_session"), Some("alice"), passwd, &kr).unwrap(),
+        CryptkeyAction::Keep
+    );
+    assert_eq!(
+        run_clear_cryptkey(Some("auth"), Some("alice"), passwd, &kr).unwrap(),
+        CryptkeyAction::Keep
+    );
+    assert!(kr.revoked.lock().unwrap().is_empty());
+
+    // Authentic human open_session MUST revoke immediately.
+    assert_eq!(
+        run_clear_cryptkey(Some("open_session"), Some("alice"), passwd, &kr).unwrap(),
+        CryptkeyAction::Revoke
+    );
+    assert_eq!(*kr.revoked.lock().unwrap(), vec![4242]);
+
+    // Missing key returns Keep cleanly with zero errors.
+    let empty_kr = MockKeyring {
+        serial: None,
+        revoked: Mutex::new(Vec::new()),
+        fail_revoke: false,
+    };
+    assert_eq!(
+        run_clear_cryptkey(Some("open_session"), Some("alice"), passwd, &empty_kr).unwrap(),
+        CryptkeyAction::Keep
+    );
+    assert!(empty_kr.revoked.lock().unwrap().is_empty());
+}
+
+#[test]
+fn initrd_unlock_cli_allowlist_ini_parser_and_datagram_zeroize() {
+    use auth_policy_core::InitrdAction;
+    use nullg_login::initrd_unlock::{
+        build_ask_password_datagram, classify_initrd_invocation, parse_ask_socket_from_ini,
+        scrub_datagram,
+    };
+
+    assert_eq!(
+        classify_initrd_invocation(&["-c".to_owned(), "status".to_owned()], false),
+        InitrdAction::RunStatus
+    );
+    assert_eq!(
+        classify_initrd_invocation(&["-c".to_owned(), "unlock".to_owned()], false),
+        InitrdAction::RunUnlockPipe
+    );
+    assert_eq!(
+        classify_initrd_invocation(&[], true),
+        InitrdAction::RunUnlockTty
+    );
+    // Arbitrary shell commands MUST fail closed to Reject.
+    for bad in [
+        vec!["-c".to_owned(), "/bin/sh".to_owned()],
+        vec!["-c".to_owned(), "cat /etc/shadow".to_owned()],
+        vec!["-c".to_owned(), "unlock; id".to_owned()],
+        vec!["status".to_owned(), "extra".to_owned()],
+    ] {
+        assert_eq!(
+            classify_initrd_invocation(&bad, false),
+            InitrdAction::Reject,
+            "must reject {bad:?}"
+        );
+    }
+
+    let ask_ini = "\
+[Ask]
+PID=215
+Socket=/run/systemd/ask-password/sck.1234567890abcdef
+Message=Please enter passphrase for disk aurora-root:
+";
+    assert_eq!(
+        parse_ask_socket_from_ini(ask_ini).as_deref(),
+        Some("/run/systemd/ask-password/sck.1234567890abcdef")
+    );
+    assert_eq!(parse_ask_socket_from_ini("Socket=relative/path\n"), None);
+
+    let mut dgram = build_ask_password_datagram("my-luks-pass\r\n").expect("valid datagram");
+    assert_eq!(dgram, b"+my-luks-pass");
+    scrub_datagram(&mut dgram);
+    assert!(dgram.is_empty());
+    assert!(build_ask_password_datagram("\r\n").is_none());
+}

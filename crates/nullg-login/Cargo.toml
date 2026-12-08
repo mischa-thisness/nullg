@@ -5,9 +5,18 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Stable-Rust minimal greetd greeter and fail-closed ext_session_lock_v1 lockscreen for NullG v3.2"
+description = "Stable-Rust minimal greetd greeter, zero-shell PAM cryptkey revoker, and fail-closed ext_session_lock_v1 lockscreen for NullG v3.2"
+
+[[bin]]
+name = "nullg-login"
+path = "src/main.rs"
+
+[[bin]]
+name = "nullg-initrd-unlock"
+path = "src/bin/nullg-initrd-unlock.rs"
 
 [dependencies]
+auth-policy-core = { path = "../auth-policy-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zeroize = "1"

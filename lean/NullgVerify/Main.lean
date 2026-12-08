@@ -11,6 +11,10 @@ Usage:
   nullg-verify --check-pacman <file>
   nullg-verify --check-btrfs-layout <file>
   nullg-verify --check-systemd-units <file>
+  nullg-verify --check-greetd-pam <file>
+  nullg-verify --check-greetd-config <file>
+  nullg-verify --check-greetd-dropin <file>
+  nullg-verify --check-lock-service <file>
   nullg-verify --check-catalog <schema5-json-file>
   nullg-verify --check-spec-pins <pins-file> --root <repo-root>
   nullg-verify --self-test
@@ -142,6 +146,10 @@ private def printUsage : IO Unit := do
   IO.eprintln "  nullg-verify --check-pacman <file>"
   IO.eprintln "  nullg-verify --check-btrfs-layout <file>"
   IO.eprintln "  nullg-verify --check-systemd-units <file>"
+  IO.eprintln "  nullg-verify --check-greetd-pam <file>"
+  IO.eprintln "  nullg-verify --check-greetd-config <file>"
+  IO.eprintln "  nullg-verify --check-greetd-dropin <file>"
+  IO.eprintln "  nullg-verify --check-lock-service <file>"
   IO.eprintln "  nullg-verify --check-catalog <schema5-json-file>"
   IO.eprintln "  nullg-verify --check-spec-pins <pins-file> --root <repo-root>"
   IO.eprintln "  nullg-verify --self-test"
@@ -196,6 +204,28 @@ private def runSelfTest : IO UInt32 := do
   ok := (← assertCase "schema-5 catalog accepts qualified j516s & disabled M3 Max" (checkSchema5CatalogContent goodCatalog)) && ok
   ok := (← assertCase "schema-5 catalog rejects enabled M3 Max apple,j516c" (!checkSchema5CatalogContent badCatalogMax)) && ok
   ok := (← assertCase "schema-5 catalog rejects non-Schema-5 catalog" (!checkSchema5CatalogContent badCatalogSchema4)) && ok
+
+  let goodPam := "auth requisite pam_nologin.so\n-auth optional pam_systemd_loadkey.so\nauth include system-local-login\n-auth optional pam_oo7.so\n-session optional pam_oo7.so auto_start\n-session optional pam_exec.so quiet /usr/bin/nullg-login clear-cryptkey\n"
+  let badPamShell := "-auth optional pam_systemd_loadkey.so\nauth include system-local-login\n-session optional pam_oo7.so auto_start\n-session optional pam_exec.so quiet /usr/lib/nullg/nullg-clear-cryptkey\n"
+  let badPamOrder := "auth include system-local-login\n-auth optional pam_systemd_loadkey.so\n-session optional pam_oo7.so auto_start\n-session optional pam_exec.so quiet /usr/bin/nullg-login clear-cryptkey\n"
+  ok := (← assertCase "greetd PAM accepts zero-shell Rust clear-cryptkey + loadkey ordering" (checkGreetdPamContent goodPam)) && ok
+  ok := (← assertCase "greetd PAM rejects legacy shell nullg-clear-cryptkey" (!checkGreetdPamContent badPamShell)) && ok
+  ok := (← assertCase "greetd PAM rejects loadkey after system-local-login" (!checkGreetdPamContent badPamOrder)) && ok
+
+  let goodGreetdCfg := "[default_session]\ncommand = \"/usr/bin/nullg-login greeter --cmd niri-session --auto-single-user\"\nuser = \"greeter\"\n"
+  let badGreetdCfg := "[default_session]\ncommand = \"/usr/bin/nullg-login greeter --cmd niri-session --auto-single-user --user alice\"\nuser = \"greeter\"\n"
+  ok := (← assertCase "greetd config accepts --auto-single-user with zero hardcoded usernames" (checkGreetdConfigContent goodGreetdCfg)) && ok
+  ok := (← assertCase "greetd config rejects hardcoded --user flag" (!checkGreetdConfigContent badGreetdCfg)) && ok
+
+  let goodDropin := "[Service]\nOOMScoreAdjust=-900\nKeyringMode=inherit\n[Install]\nWantedBy=graphical.target\n"
+  let badDropin := "[Service]\nOOMScoreAdjust=-900\nKeyringMode=private\n[Install]\nWantedBy=graphical.target\n"
+  ok := (← assertCase "greetd drop-in accepts OOMScoreAdjust=-900 + KeyringMode=inherit" (checkGreetdDropinContent goodDropin)) && ok
+  ok := (← assertCase "greetd drop-in rejects KeyringMode=private" (!checkGreetdDropinContent badDropin)) && ok
+
+  let goodLockSvc := "[Unit]\nBefore=sleep.target suspend.target\n[Service]\nExecStart=/usr/bin/nullg-login lock --require-oom-protect\nOOMScoreAdjust=-900\n"
+  let badLockSvc := "[Unit]\nBefore=sleep.target suspend.target\n[Service]\nExecStart=/usr/bin/nullg-login lock --require-oom-protect\nOOMScoreAdjust=-900\nPrivateTmp=yes\n"
+  ok := (← assertCase "lock service accepts OOMScoreAdjust=-900 + Before=sleep.target without PrivateTmp" (checkLockServiceContent goodLockSvc)) && ok
+  ok := (← assertCase "lock service rejects PrivateTmp=yes userns hazard" (!checkLockServiceContent badLockSvc)) && ok
 
   let shaEmpty := sha256StringHex ""
   let shaAbc := sha256StringHex "abc"
@@ -283,6 +313,38 @@ def main (args : List String) : IO UInt32 := do
     else
       let bad := disallowedSystemdUnits content
       IO.eprintln s!"FAIL: systemd units '{path}' contain non-whitelisted or empty unit list: {bad}"
+      return 1
+  | ["--check-greetd-pam", path] =>
+    let content ← IO.FS.readFile path
+    if checkGreetdPamContent content then
+      IO.println s!"PASS: greetd PAM '{path}' enforces loadkey ordering, pam_oo7.so, and zero-shell Rust clear-cryptkey"
+      return 0
+    else
+      IO.eprintln s!"FAIL: greetd PAM '{path}' violates NullG single-password zero-shell PAM contract"
+      return 1
+  | ["--check-greetd-config", path] =>
+    let content ← IO.FS.readFile path
+    if checkGreetdConfigContent content then
+      IO.println s!"PASS: greetd config '{path}' enforces --auto-single-user pure-Wayland niri-session"
+      return 0
+    else
+      IO.eprintln s!"FAIL: greetd config '{path}' violates NullG greeter contract"
+      return 1
+  | ["--check-greetd-dropin", path] =>
+    let content ← IO.FS.readFile path
+    if checkGreetdDropinContent content then
+      IO.println s!"PASS: greetd drop-in '{path}' enforces OOMScoreAdjust=-900, KeyringMode=inherit, graphical.target"
+      return 0
+    else
+      IO.eprintln s!"FAIL: greetd drop-in '{path}' violates NullG greetd systemd contract"
+      return 1
+  | ["--check-lock-service", path] =>
+    let content ← IO.FS.readFile path
+    if checkLockServiceContent content then
+      IO.println s!"PASS: lock service '{path}' enforces OOMScoreAdjust=-900, Before=sleep.target, no PrivateTmp=yes"
+      return 0
+    else
+      IO.eprintln s!"FAIL: lock service '{path}' violates NullG fail-closed lockscreen service contract"
       return 1
   | ["--check-catalog", path] =>
     let content ← IO.FS.readFile path

@@ -3,6 +3,7 @@
 
 Covers the frozen specification and formal verification closure:
   - `sources.lock.json`
+  - `crates/auth-policy-core/src/lib.rs`
   - `crates/boot-policy-core/src/lib.rs`
   - `crates/net-policy-core/src/lib.rs`
   - `lean/lean-toolchain`
@@ -25,6 +26,7 @@ from pathlib import Path
 
 FIXED_FILES = [
     "sources.lock.json",
+    "crates/auth-policy-core/src/lib.rs",
     "crates/boot-policy-core/src/lib.rs",
     "crates/net-policy-core/src/lib.rs",
     "lean/lean-toolchain",
@@ -36,6 +38,10 @@ FIXED_FILES = [
     "overlay/etc/sudoers.d/10-nullg-sudoers",
     "overlay/etc/aurora/image-layout",
     "overlay/etc/nullg/systemd-units.list",
+    "overlay/etc/pam.d/greetd",
+    "overlay/etc/greetd/config.toml",
+    "overlay/usr/lib/systemd/system/greetd.service.d/10-nullg.conf",
+    "overlay/usr/lib/systemd/user/nullg-lock.service",
 ]
 
 GLOB_PATTERNS = [

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/auth-policy-core",
     "crates/boot-policy-core",
     "crates/net-policy-core",
     "crates/nullg-bootctl",

@@ -22,8 +22,10 @@ import tempfile
 from pathlib import Path
 
 DEFAULT_MODULES = [
+    "Generated.AuthPolicyCore",
     "Generated.BootPolicyCore",
     "Generated.NetPolicyCore",
+    "Proofs.AuthPolicyProofs",
     "Proofs.BootPolicyProofs",
     "Proofs.NetPolicyProofs",
     "NullgVerify.PolicyAudit",

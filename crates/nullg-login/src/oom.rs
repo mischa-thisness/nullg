@@ -1,10 +1,12 @@
 //! OOM hygiene (`OOMScoreAdjust=-900`) and deployment templates for `nullg-login`.
 
+use auth_policy_core::{is_oom_protected, is_oom_score_valid, OOM_SCORE_REQUIRED_MAX};
 use core::fmt;
 
 /// Required maximum `oom_score_adj` value for greeter and lockscreen processes
-/// on 18 GB unified-RAM Apple Silicon (`j516s`).
-pub const OOM_SCORE_ADJ_REQUIRED: i32 = -900;
+/// on 18 GB unified-RAM Apple Silicon (`j516s`), sourced from Lean-4-verified
+/// `auth-policy-core`.
+pub const OOM_SCORE_ADJ_REQUIRED: i32 = OOM_SCORE_REQUIRED_MAX;
 
 /// Embedded `greetd` configuration template (`/etc/greetd/config.toml`).
 pub const TEMPLATE_GREETD_CONFIG: &str = include_str!("../templates/greetd-config.toml");
@@ -48,21 +50,21 @@ impl fmt::Display for OomError {
 
 impl std::error::Error for OomError {}
 
-/// Parse `/proc/self/oom_score_adj` textual contents.
+/// Parse `/proc/self/oom_score_adj` textual contents using Lean-4-verified bounds.
 pub fn parse_oom_score_adj(raw: &str) -> Result<i32, OomError> {
     let trimmed = raw.trim();
     let val = trimmed
         .parse::<i32>()
         .map_err(|_| OomError::InvalidValue(trimmed.to_owned()))?;
-    if !(-1000..=1000).contains(&val) {
+    if !is_oom_score_valid(val) {
         return Err(OomError::InvalidValue(trimmed.to_owned()));
     }
     Ok(val)
 }
 
-/// Assert that `score <= OOM_SCORE_ADJ_REQUIRED` (`-900`).
+/// Assert that `score` satisfies Lean-4-verified `is_oom_protected` (`[-1000, -900]`).
 pub fn check_oom_score_adj(score: i32) -> Result<(), OomError> {
-    if score <= OOM_SCORE_ADJ_REQUIRED {
+    if is_oom_protected(score) {
         Ok(())
     } else {
         Err(OomError::InsufficientProtection {
@@ -108,6 +110,28 @@ pub fn validate_embedded_templates() -> Result<(), String> {
     }
     if !TEMPLATE_PAM_GREETD.contains("pam_systemd_loadkey.so") {
         return Err("pam.d/greetd missing pam_systemd_loadkey.so for single-password boot".to_owned());
+    }
+    let pam_active_lines: Vec<&str> = TEMPLATE_PAM_GREETD
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    if !pam_active_lines
+        .iter()
+        .any(|l| l.contains("/usr/bin/nullg-login clear-cryptkey"))
+    {
+        return Err(
+            "pam.d/greetd missing active native Rust /usr/bin/nullg-login clear-cryptkey invocation"
+                .to_owned(),
+        );
+    }
+    if pam_active_lines.iter().any(|l| {
+        l.contains("nullg-clear-cryptkey") || l.contains("/bin/sh") || l.contains("/bin/bash")
+    }) {
+        return Err(
+            "pam.d/greetd must use pure-Rust /usr/bin/nullg-login clear-cryptkey (zero shell scripts)"
+                .to_owned(),
+        );
     }
     if !TEMPLATE_LOCK_SERVICE.contains("OOMScoreAdjust=-900") {
         return Err("nullg-lock.service missing OOMScoreAdjust=-900".to_owned());

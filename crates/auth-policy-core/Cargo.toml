@@ -1,0 +1,11 @@
+[package]
+name = "auth-policy-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Zero-dependency no_std formal authentication, LUKS2 SSO keyring revocation, single-user discovery, and fail-closed session-lock policy core for NullG v3.2"
+
+[features]
+aeneas = []

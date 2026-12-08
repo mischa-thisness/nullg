@@ -3,7 +3,7 @@
 
 pkgname=nullg-login
 pkgver=0.1.0
-pkgrel=5
+pkgrel=6
 pkgdesc='NullG minimal greetd IPC greeter and fail-closed Wayland ext_session_lock_v1 lockscreen'
 arch=('aarch64')
 url='https://github.com/mischa-thisness/nullg'
@@ -44,8 +44,6 @@ package() {
   fi
 
   install -Dm0755 "$bin" "$pkgdir/usr/bin/nullg-login"
-  install -Dm0755 "$root/overlay/usr/lib/nullg/nullg-clear-cryptkey" \
-    "$pkgdir/usr/lib/nullg/nullg-clear-cryptkey"
   install -Dm0644 "$root/overlay/usr/lib/initcpio/install/nullg-luks-sso" \
     "$pkgdir/usr/lib/initcpio/install/nullg-luks-sso"
   install -Dm0644 "$root/overlay/etc/mkinitcpio.conf.d/95-nullg-luks-sso.conf" \

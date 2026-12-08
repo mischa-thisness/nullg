@@ -558,14 +558,29 @@ def cmd_install_target(cfg: dict[str, Any], stage_generation: bool = False) -> d
         else "true"
     )
 
+    remote_dir_raw = cfg.get("paths", {}).get("remote_repo_dir", "~/nullg-lab-src")
+    remote_dir = "$HOME/" + remote_dir_raw[2:] if remote_dir_raw.startswith("~/") else remote_dir_raw
     install_script = f"""set -euo pipefail
 GUARD_TAG=""
 if [ -x /usr/local/bin/nullg-dev-guard ]; then
   GUARD_TAG="dev-automation-install-$(date +%s)"
   sudo /usr/local/bin/nullg-dev-guard pre "$GUARD_TAG" || true
 fi
+UNLOCK_BIN=""
+if [ -d "{remote_dir}/crates/nullg-login" ]; then
+  if [ ! -x "{remote_dir}/target/release/nullg-initrd-unlock" ]; then
+    (cd "{remote_dir}" && cargo build --release -p nullg-login --bin nullg-initrd-unlock)
+  fi
+  UNLOCK_BIN="{remote_dir}/target/release/nullg-initrd-unlock"
+elif [ -x /usr/lib/nullg/initrd/nullg-initrd-unlock ]; then
+  UNLOCK_BIN="/usr/lib/nullg/initrd/nullg-initrd-unlock"
+fi
+if [ -z "$UNLOCK_BIN" ] || [ ! -x "$UNLOCK_BIN" ]; then
+  echo "ERROR: compiled Rust nullg-initrd-unlock binary not found; run sync-build-test --release first" >&2
+  exit 1
+fi
 BEFORE_INITRD_BYTES="$(stat -c %s /boot/initramfs-linux-aurora.img 2>/dev/null || echo 0)"
-bash /tmp/nullg-dev-automation-stage/render-dev-automation.sh {render_arg_str}
+bash /tmp/nullg-dev-automation-stage/render-dev-automation.sh {render_arg_str} --unlock-bin "$UNLOCK_BIN"
 sudo systemd-run --wait --pipe --collect pacman -S --needed --noconfirm tinyssh grim ydotool
 R=/tmp/nullg-dev-automation-rendered
 sudo install -d -o root -g root -m 0700 /etc/nullg-initrd-ssh
@@ -676,7 +691,7 @@ def cmd_sync_build_test(
     # 2. Run native aarch64 cargo test (+ optional clippy / release) inside real user session
     t_test = time.monotonic()
     clippy_step = (
-        "cargo clippy --no-deps --all-targets -p net-policy-core -p nullg-bootctl -p nullg-login "
+        "cargo clippy --no-deps --all-targets -p auth-policy-core -p net-policy-core -p nullg-bootctl -p nullg-login "
         "-p nullg-opbroker -p nullg-confinement -- -D warnings"
         if run_clippy
         else "true"

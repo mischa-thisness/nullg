@@ -18,7 +18,7 @@ Instead, this harness separates pre-boot unlock from live OS builds/verification
 
 ```mermaid
 flowchart LR
-  C["Companion Host\n(nullg-lab-runner.py)"] -->|"1. USB Ethernet (:2222)\nTinySSH PQ sntrup761x25519 + Ed25519"| INITRD["j516s Initramfs (sd-encrypt)\nsystemd-networkd + nullg-initrd-unlock\n-> systemd-reply-password 1"]
+  C["Companion Host\n(nullg-lab-runner.py)"] -->|"1. USB Ethernet (:2222)\nTinySSH PQ sntrup761x25519 + Ed25519"| INITRD["j516s Initramfs (aurora-root)\nsystemd-networkd + Rust nullg-initrd-unlock\n-> direct AF_UNIX SOCK_DGRAM (+pass)"]
   INITRD -->|"initrd-switch-root.target\n(auto-stops TinySSH & initrd networkd)"| OS["Live NullG OS (eDP-1 3456x2234@120Hz)\nnullg-login + niri + oo7-daemon"]
   C -->|"2. 20 Gbps PQ TB4 SSH (:22)\nmlkem768x25519-sha256"| OS
   OS -->|"Root-only /run/nullg-dev-uinput\n(0600 root:root ydotoold)"| LOGIN["Automated greeter & ext_session_lock_v1\nunlock (stdin-only, zero argv)"]
@@ -32,7 +32,7 @@ flowchart LR
 | Boundary | Hardening Enforcement |
 | :--- | :--- |
 | **Initramfs TinySSH (`nullg-initrd-tinyssh.socket`)** | Bound strictly to one pinned private IPv4 + port (`2222`), `IPAddressDeny=any` + `IPAddressAllow=<peer-ip>/32` (kernel cgroup BPF), post-quantum hybrid `sntrup761x25519-sha512@openssh.com` + bare `ssh-ed25519` public key only, zero passwords. |
-| **Restricted Initrd Shell (`nullg-initrd-unlock`)** | Replaces `root`'s login shell **inside the initramfs only**. Accepts strictly `status` or `unlock` (never arbitrary shell execution). Reads passphrase strictly from stdin, submits via `/usr/lib/systemd/systemd-reply-password 1 <socket>`, wipes variable immediately. |
+| **Restricted Pure-Rust Initrd Shell (`nullg-initrd-unlock`)** | Native `#![forbid(unsafe_code)]` Rust binary replacing `root`'s login shell **inside the initramfs only** (zero `bash`/`awk`/`sleep`/`systemd-reply-password`). Command allowlisting (`status` / `unlock`) is decided by Lean-4-verified `auth_policy_core::decide_initrd_command`. Reads passphrase strictly from stdin, sends directly to systemd's `AF_UNIX SOCK_DGRAM` ask-password socket, and zeroizes immediately via `zeroize::Zeroize`. |
 | **Clean Switch-Root Teardown** | Both `nullg-initrd-tinyssh.socket` and initrd `systemd-networkd` carry `Conflicts=initrd-switch-root.target` and `Before=initrd-switch-root.target`. The initrd `.network` profile is never installed into host `/etc/systemd/network/`. |
 | **Root-Only `uinput` (`nullg-dev-uinput.service`)** | Runs `ydotoold` strictly as `root:root` with `/run/nullg-dev-uinput` (`0700`) and `ydotool.sock` (`0600`). The desktop user is **never** added to the `input` group and `/dev/uinput` remains root-only — preserving all `7/7` Gate 0B confinement proofs. |
 | **Zero-Secret CLI Hygiene** | Passphrases are never passed on CLI argv, never written to disk, and never logged. `nullg-lab-runner.py` reads either headless 1Password `op://` refs (piped directly to SSH stdin) or interactive `getpass`. |

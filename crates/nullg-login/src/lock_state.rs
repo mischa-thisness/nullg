@@ -12,6 +12,7 @@
 
 use crate::auth::{AuthBackend, AuthError};
 use crate::secret::SecretString;
+use auth_policy_core::{evaluate_lock_transition, LockPhase, LockSignal};
 use core::fmt;
 
 /// Identifier for a Wayland `wl_output` global.
@@ -44,6 +45,32 @@ pub enum LockState {
     /// Terminal fail-closed state entered if lock acquisition, surface binding,
     /// or compositor lock session fails before authenticated unlock.
     FailedClosed,
+}
+
+impl LockState {
+    #[must_use]
+    const fn to_policy_phase(self) -> LockPhase {
+        match self {
+            Self::Unlocked => LockPhase::Unlocked,
+            Self::Locking => LockPhase::Locking,
+            Self::Locked => LockPhase::Locked,
+            Self::Authenticating => LockPhase::Authenticating,
+            Self::Unlocking => LockPhase::Unlocking,
+            Self::FailedClosed => LockPhase::FailedClosed,
+        }
+    }
+
+    #[must_use]
+    const fn from_policy_phase(phase: LockPhase) -> Self {
+        match phase {
+            LockPhase::Unlocked => Self::Unlocked,
+            LockPhase::Locking => Self::Locking,
+            LockPhase::Locked => Self::Locked,
+            LockPhase::Authenticating => Self::Authenticating,
+            LockPhase::Unlocking => Self::Unlocking,
+            LockPhase::FailedClosed => Self::FailedClosed,
+        }
+    }
 }
 
 /// Asynchronous event emitted by a `LockBackend`.
@@ -321,11 +348,17 @@ impl<B: LockBackend, V: VtGuard, A: AuthBackend> LockController<B, V, A> {
     }
 
     fn enter_fail_closed(&mut self, reason: String) -> LockError {
+        let tr = evaluate_lock_transition(
+            self.state.to_policy_phase(),
+            LockSignal::SurfaceFailure,
+            self.vt_guard.is_vt_locked(),
+            !self.bound_outputs.is_empty(),
+        );
         self.password_buf.clear();
-        self.state = LockState::FailedClosed;
+        self.state = LockState::from_policy_phase(tr.next_phase);
         self.fail_closed_reason = Some(reason.clone());
         let _ = self.backend.render_status(LockVisualStatus::FailedClosed);
-        // CRITICAL INVARIANT: NEVER call vt_guard.unlock_vt_switch() here!
+        // CRITICAL INVARIANT (proved in Lean 4): tr.release_vt_lock is ALWAYS false here!
         LockError::FailClosed(reason)
     }
 
@@ -344,12 +377,30 @@ impl<B: LockBackend, V: VtGuard, A: AuthBackend> LockController<B, V, A> {
 
         // Acquire VT_LOCKSWITCH strictly BEFORE entering Locking / Locked.
         if let Err(e) = self.vt_guard.lock_vt_switch() {
-            self.state = LockState::FailedClosed;
+            let tr = evaluate_lock_transition(
+                self.state.to_policy_phase(),
+                LockSignal::VtLockFailed,
+                false,
+                false,
+            );
+            self.state = LockState::from_policy_phase(tr.next_phase);
             self.fail_closed_reason = Some(format!("VT_LOCKSWITCH failed: {e}"));
             return Err(LockError::VtGuardFailed(e));
         }
 
-        self.state = LockState::Locking;
+        let tr = evaluate_lock_transition(
+            self.state.to_policy_phase(),
+            LockSignal::BeginLock,
+            self.vt_guard.is_vt_locked(),
+            false,
+        );
+        self.state = LockState::from_policy_phase(tr.next_phase);
+        if tr.fail_closed {
+            return Err(self.enter_fail_closed(
+                "VT_LOCKSWITCH guard did not report locked before start_lock".to_owned(),
+            ));
+        }
+
         match self.backend.start_lock() {
             Ok(outputs) if !outputs.is_empty() => {
                 self.bound_outputs = outputs;
@@ -363,7 +414,8 @@ impl<B: LockBackend, V: VtGuard, A: AuthBackend> LockController<B, V, A> {
         }
     }
 
-    /// Handle a single `LockEvent` according to the fail-closed state machine.
+    /// Handle a single `LockEvent` according to the Lean-4-verified fail-closed
+    /// state machine (`auth_policy_core::evaluate_lock_transition`).
     ///
     /// Returns `Ok(true)` **only** when authenticated unlock completed cleanly
     /// (`LockState::Unlocked`), `Ok(false)` to keep running in a locked/locking
@@ -380,17 +432,21 @@ impl<B: LockBackend, V: VtGuard, A: AuthBackend> LockController<B, V, A> {
         match event {
             LockEvent::Locked => match self.state {
                 LockState::Locking => {
-                    if !self.vt_guard.is_vt_locked() {
-                        return Err(self.enter_fail_closed(
-                            "VT_LOCKSWITCH invariant broken before Locked state".to_owned(),
-                        ));
+                    let tr = evaluate_lock_transition(
+                        self.state.to_policy_phase(),
+                        LockSignal::CompositorLocked,
+                        self.vt_guard.is_vt_locked(),
+                        !self.bound_outputs.is_empty(),
+                    );
+                    if tr.fail_closed {
+                        let reason = if !self.vt_guard.is_vt_locked() {
+                            "VT_LOCKSWITCH invariant broken before Locked state"
+                        } else {
+                            "Locked event arrived with zero bound lock surfaces"
+                        };
+                        return Err(self.enter_fail_closed(reason.to_owned()));
                     }
-                    if self.bound_outputs.is_empty() {
-                        return Err(self.enter_fail_closed(
-                            "Locked event arrived with zero bound lock surfaces".to_owned(),
-                        ));
-                    }
-                    self.state = LockState::Locked;
+                    self.state = LockState::from_policy_phase(tr.next_phase);
                     let _ = self
                         .backend
                         .render_status(LockVisualStatus::Locked { input_len: 0 });
@@ -404,17 +460,22 @@ impl<B: LockBackend, V: VtGuard, A: AuthBackend> LockController<B, V, A> {
                 }),
             },
             LockEvent::Finished => {
-                // CRITICAL FAIL-CLOSED INVARIANT:
-                // Receiving `finished` before authenticated Unlocking means the
-                // compositor rejected or tore down the session lock. We MUST
-                // fail closed and NEVER unlock VT switching silently!
-                if self.state == LockState::Unlocking {
-                    Ok(true)
-                } else {
+                // CRITICAL FAIL-CLOSED INVARIANT (proved in Lean 4):
+                // Receiving `finished` in any phase other than Unlocking MUST
+                // fail closed and NEVER release VT_LOCKSWITCH.
+                let tr = evaluate_lock_transition(
+                    self.state.to_policy_phase(),
+                    LockSignal::CompositorFinished,
+                    self.vt_guard.is_vt_locked(),
+                    !self.bound_outputs.is_empty(),
+                );
+                if tr.fail_closed {
                     Err(self.enter_fail_closed(format!(
                         "compositor sent ext_session_lock_v1::finished in state {:?} before authentication",
                         self.state
                     )))
+                } else {
+                    Ok(true)
                 }
             }
             LockEvent::SurfaceFailure(msg) => {
@@ -494,7 +555,13 @@ impl<B: LockBackend, V: VtGuard, A: AuthBackend> LockController<B, V, A> {
     }
 
     fn authenticate_buffered_password(&mut self) -> Result<bool, LockError> {
-        self.state = LockState::Authenticating;
+        let submit_tr = evaluate_lock_transition(
+            self.state.to_policy_phase(),
+            LockSignal::SubmitAuth,
+            self.vt_guard.is_vt_locked(),
+            !self.bound_outputs.is_empty(),
+        );
+        self.state = LockState::from_policy_phase(submit_tr.next_phase);
         let _ = self.backend.render_status(LockVisualStatus::Authenticating);
 
         // Move secret into local variable so it is ALWAYS zeroized on exit.
@@ -505,25 +572,49 @@ impl<B: LockBackend, V: VtGuard, A: AuthBackend> LockController<B, V, A> {
 
         match auth_result {
             Ok(true) => {
-                // Verified authentication -> transition to Unlocking, destroy
-                // Wayland session lock, THEN release VT_LOCKSWITCH.
-                self.state = LockState::Unlocking;
+                // Verified authentication -> policy core authorizes Unlocking & unlock_and_destroy.
+                let auth_tr = evaluate_lock_transition(
+                    self.state.to_policy_phase(),
+                    LockSignal::AuthSuccess,
+                    self.vt_guard.is_vt_locked(),
+                    !self.bound_outputs.is_empty(),
+                );
+                self.state = LockState::from_policy_phase(auth_tr.next_phase);
+                if !auth_tr.allow_unlock_destroy {
+                    return Err(self.enter_fail_closed(
+                        "auth_policy_core denied unlock_and_destroy transition".to_owned(),
+                    ));
+                }
                 if let Err(e) = self.backend.unlock_and_destroy() {
                     return Err(self.enter_fail_closed(format!(
                         "unlock_and_destroy failed after auth: {e}"
                     )));
                 }
-                if let Err(e) = self.vt_guard.unlock_vt_switch() {
-                    // Screen unlocked in compositor, report VT error explicitly.
-                    self.state = LockState::Unlocked;
-                    return Err(LockError::VtGuardFailed(e));
+                let done_tr = evaluate_lock_transition(
+                    self.state.to_policy_phase(),
+                    LockSignal::UnlockDestroyOk,
+                    self.vt_guard.is_vt_locked(),
+                    !self.bound_outputs.is_empty(),
+                );
+                if done_tr.release_vt_lock {
+                    if let Err(e) = self.vt_guard.unlock_vt_switch() {
+                        // Screen unlocked in compositor, report VT error explicitly.
+                        self.state = LockState::from_policy_phase(done_tr.next_phase);
+                        return Err(LockError::VtGuardFailed(e));
+                    }
                 }
-                self.state = LockState::Unlocked;
+                self.state = LockState::from_policy_phase(done_tr.next_phase);
                 Ok(true)
             }
             Ok(false) => {
+                let deny_tr = evaluate_lock_transition(
+                    self.state.to_policy_phase(),
+                    LockSignal::AuthDenied,
+                    self.vt_guard.is_vt_locked(),
+                    !self.bound_outputs.is_empty(),
+                );
                 self.failed_attempts = self.failed_attempts.saturating_add(1);
-                self.state = LockState::Locked;
+                self.state = LockState::from_policy_phase(deny_tr.next_phase);
                 let _ = self.backend.render_status(LockVisualStatus::AuthDenied {
                     failed_attempts: self.failed_attempts,
                 });
@@ -531,8 +622,14 @@ impl<B: LockBackend, V: VtGuard, A: AuthBackend> LockController<B, V, A> {
             }
             Err(err) => {
                 // Backend error fails closed: keep screen locked and VT_LOCKSWITCH active!
+                let err_tr = evaluate_lock_transition(
+                    self.state.to_policy_phase(),
+                    LockSignal::AuthBackendError,
+                    self.vt_guard.is_vt_locked(),
+                    !self.bound_outputs.is_empty(),
+                );
                 self.failed_attempts = self.failed_attempts.saturating_add(1);
-                self.state = LockState::Locked;
+                self.state = LockState::from_policy_phase(err_tr.next_phase);
                 let _ = self.backend.render_status(LockVisualStatus::AuthDenied {
                     failed_attempts: self.failed_attempts,
                 });

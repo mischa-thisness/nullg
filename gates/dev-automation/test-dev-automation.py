@@ -87,12 +87,17 @@ class TestDevAutomationRenderer(unittest.TestCase):
             RENDER_SH,
             TEARDOWN_SH,
             DEV_DIR / "scripts" / "install-nullg-dev-initrd-ssh",
-            DEV_DIR / "scripts" / "nullg-initrd-unlock",
             DEV_DIR / "scripts" / "nullg-dev-verify.sh",
         ]
         for s in scripts:
             res = subprocess.run([self.bash, "-n", to_bash_path(s)], capture_output=True, text=True, check=False)
             self.assertEqual(res.returncode, 0, f"bash -n failed on {s.name}: {res.stderr}")
+
+        # Verify retired Bash initrd unlock script is gone and hook packs native Rust binary
+        self.assertFalse((DEV_DIR / "scripts" / "nullg-initrd-unlock").exists())
+        hook_txt = (DEV_DIR / "scripts" / "install-nullg-dev-initrd-ssh").read_text(encoding="utf-8")
+        self.assertIn('add_binary "${unlock_bin}" /usr/lib/nullg/initrd/nullg-initrd-unlock', hook_txt)
+        self.assertNotIn("for util in bash awk sleep", hook_txt)
 
     def test_render_mac_match_and_invariants(self) -> None:
         with tempfile.TemporaryDirectory() as td:

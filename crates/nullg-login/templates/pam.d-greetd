@@ -4,8 +4,10 @@
 # Single-password boot: pam_systemd_loadkey.so reads the RAM-only kernel keyring
 # 'cryptsetup' token cached on successful LUKS2 unlock (120s TTL) so pam_unix.so
 # (try_first_pass) and pam_oo7.so unlock niri + oo7-daemon automatically without
-# a second prompt. nullg-clear-cryptkey revokes the kernel key immediately upon
-# session open so logout and lockscreen always require password authentication.
+# a second prompt. Native Rust `nullg-login clear-cryptkey` (governed by
+# Lean-4-verified auth-policy-core via direct SYS_keyctl syscalls, zero /bin/sh)
+# revokes the kernel key immediately upon human session open so logout and
+# lockscreen always require password authentication.
 
 auth       requisite    pam_nologin.so
 -auth      optional     pam_systemd_loadkey.so
@@ -19,4 +21,4 @@ password   include      system-local-login
 
 session    include      system-local-login
 -session   optional     pam_oo7.so auto_start
--session   optional     pam_exec.so quiet /usr/lib/nullg/nullg-clear-cryptkey
+-session   optional     pam_exec.so quiet /usr/bin/nullg-login clear-cryptkey

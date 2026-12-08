@@ -1,8 +1,10 @@
 name = "NullgCore"
 version = "0.1.0"
 defaultTargets = [
+  "Generated.AuthPolicyCore",
   "Generated.BootPolicyCore",
   "Generated.NetPolicyCore",
+  "Proofs.AuthPolicyProofs",
   "Proofs.BootPolicyProofs",
   "Proofs.NetPolicyProofs",
   "NullgVerify",
@@ -18,6 +20,7 @@ rev = "7d2dc3990a5947c7769da8ef5e16c028fc49b592"
 [[lean_lib]]
 name = "Generated"
 roots = [
+  "Generated.AuthPolicyCore",
   "Generated.BootPolicyCore",
   "Generated.NetPolicyCore"
 ]
@@ -25,6 +28,7 @@ roots = [
 [[lean_lib]]
 name = "Proofs"
 roots = [
+  "Proofs.AuthPolicyProofs",
   "Proofs.BootPolicyProofs",
   "Proofs.NetPolicyProofs"
 ]

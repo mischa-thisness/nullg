@@ -11,6 +11,9 @@
 
 use crate::auth::validate_username;
 use crate::secret::SecretString;
+use auth_policy_core::{
+    selected_unique_index, single_user_fold_init, step_single_user_fold, PasswdCandidate,
+};
 use core::fmt;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -273,48 +276,58 @@ pub fn default_wayland_session_env() -> Vec<String> {
 
 /// Parse `/etc/passwd` content and return the sole regular human login account
 /// (`1000 <= uid < 60000`, interactive shell not ending in `/nologin` or `/false`,
-/// valid POSIX username). Returns `None` when zero or multiple human users exist
-/// so multi-user systems always prompt interactively.
+/// valid POSIX username, not `greeter`).
+///
+/// Cardinality and fail-closed uniqueness are decided by the Lean-4-verified
+/// `auth_policy_core::step_single_user_fold` state machine: returns `None` when
+/// zero or multiple eligible human users exist so multi-user systems always
+/// prompt interactively.
 #[must_use]
 pub fn discover_single_human_user(passwd_contents: &str) -> Option<String> {
-    let mut found: Option<String> = None;
+    let mut names: Vec<String> = Vec::new();
+    let mut fold = single_user_fold_init();
+
     for raw_line in passwd_contents.lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         let mut fields = line.split(':');
-        let name = fields.next()?;
-        let _pw = fields.next()?;
-        let uid: u32 = match fields.next().and_then(|s| s.parse().ok()) {
-            Some(v) => v,
-            None => continue,
+        let Some(name) = fields.next() else {
+            continue;
+        };
+        let Some(_pw) = fields.next() else {
+            continue;
+        };
+        let Some(uid) = fields.next().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
         };
         let _gid = fields.next();
         let _gecos = fields.next();
         let _home = fields.next();
         let shell = fields.next().unwrap_or("").trim();
 
-        if !(1000..60_000).contains(&uid) {
-            continue;
-        }
-        if shell.is_empty()
-            || shell.ends_with("/nologin")
-            || shell.ends_with("/false")
-            || shell == "nologin"
-            || shell == "false"
-        {
-            continue;
-        }
-        if validate_username(name).is_err() {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = Some(name.to_owned());
+        let has_interactive_shell = !shell.is_empty()
+            && !shell.ends_with("/nologin")
+            && !shell.ends_with("/false")
+            && shell != "nologin"
+            && shell != "false";
+        let valid_username = validate_username(name).is_ok();
+        let is_greeter = name == "greeter";
+
+        let idx = u32::try_from(names.len()).ok()?;
+        names.push(name.to_owned());
+
+        let cand = PasswdCandidate {
+            uid,
+            has_interactive_shell,
+            valid_username,
+            is_greeter,
+        };
+        fold = step_single_user_fold(fold, idx, &cand);
     }
-    found
+
+    selected_unique_index(&fold).and_then(|idx| names.get(idx as usize).cloned())
 }
 
 /// Read `/etc/passwd` and resolve the sole human login user if exactly one exists.

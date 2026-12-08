@@ -10,6 +10,7 @@
 
 #![allow(unsafe_code)]
 
+use crate::cryptkey::KeyringBackend;
 use crate::greetd::{GreetdClient, GreetdError, GreeterPrompt};
 use crate::lock_state::{LockBackend, LockEvent, LockVisualStatus, OutputId, VtGuard};
 use crate::render::write_lock_frame;
@@ -26,6 +27,61 @@ use std::os::linux::net::SocketAddrExt;
 use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{SocketAddr, UnixDatagram, UnixStream};
 use std::path::PathBuf;
+
+/// Linux `<linux/keyctl.h>` constants (architecture-independent across `x86_64` and `aarch64`).
+const KEY_SPEC_USER_KEYRING: libc::c_long = -4;
+const KEYCTL_REVOKE: libc::c_long = 3;
+const KEYCTL_SEARCH: libc::c_long = 10;
+
+/// Returns `true` iff stdin (fd 0) is attached to a POSIX TTY.
+#[must_use]
+pub fn stdin_is_tty() -> bool {
+    // SAFETY: `isatty` is a standard read-only POSIX query on fd 0.
+    unsafe { libc::isatty(libc::STDIN_FILENO) != 0 }
+}
+
+/// Direct Linux kernel keyring backend using `SYS_keyctl` (zero `/bin/sh` or
+/// `/usr/bin/keyctl` subprocess forks).
+pub struct LinuxKeyringBackend;
+
+impl KeyringBackend for LinuxKeyringBackend {
+    fn find_user_key(&self, key_type: &str, desc: &str) -> Option<i32> {
+        let c_type = CString::new(key_type).ok()?;
+        let c_desc = CString::new(desc).ok()?;
+        // SAFETY: `SYS_keyctl(KEYCTL_SEARCH, ring, type, desc, dest_ring=0)` takes
+        // valid NUL-terminated C string pointers and returns a positive key serial
+        // or -1 on error (ENOKEY / EKEYREVOKED / EACCES).
+        let res = unsafe {
+            libc::syscall(
+                libc::SYS_keyctl,
+                KEYCTL_SEARCH,
+                KEY_SPEC_USER_KEYRING,
+                c_type.as_ptr(),
+                c_desc.as_ptr(),
+                0 as libc::c_long,
+            )
+        };
+        if res > 0 {
+            i32::try_from(res).ok()
+        } else {
+            None
+        }
+    }
+
+    fn revoke_key(&self, serial: i32) -> Result<(), String> {
+        // SAFETY: `SYS_keyctl(KEYCTL_REVOKE, serial)` passes only integer arguments
+        // with no pointer dereferences by the kernel.
+        let res = unsafe { libc::syscall(libc::SYS_keyctl, KEYCTL_REVOKE, serial as libc::c_long) };
+        if res == 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "keyctl(KEYCTL_REVOKE, {serial}) failed: {}",
+                io::Error::last_os_error()
+            ))
+        }
+    }
+}
 
 /// Linux `<linux/vt.h>` ioctl numbers (identical on `x86_64` and `aarch64`).
 const VT_LOCKSWITCH: libc::Ioctl = 0x560B as libc::Ioctl;

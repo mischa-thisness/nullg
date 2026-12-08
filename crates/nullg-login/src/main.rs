@@ -15,6 +15,7 @@ fn print_usage() {
         "Usage:\n  \
          nullg-login greeter [--cmd <session_cmd>] [--sock <greetd_sock>] [--user <username>] [--auto-single-user]\n  \
          nullg-login lock [--user <username>] [--require-oom-protect] [--allow-unprotected-oom] [--require-vt-lock] [--no-vt-lock]\n  \
+         nullg-login clear-cryptkey [--strict]\n  \
          nullg-login check-oom [--score <int>]\n  \
          nullg-login dump-templates"
     );
@@ -278,6 +279,65 @@ fn cmd_lock(_args: &[String]) -> ExitCode {
     ExitCode::from(1)
 }
 
+#[cfg(target_os = "linux")]
+fn cmd_clear_cryptkey(args: &[String]) -> ExitCode {
+    use nullg_login::cryptkey::run_clear_cryptkey;
+    use nullg_login::linux_sys::LinuxKeyringBackend;
+
+    let mut strict = false;
+    for arg in args {
+        match arg.as_str() {
+            "--strict" => strict = true,
+            "-h" | "--help" => {
+                print_usage();
+                return ExitCode::SUCCESS;
+            }
+            other => {
+                eprintln!("nullg-login: unknown option for clear-cryptkey: {other}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    let pam_type = std::env::var("PAM_TYPE").ok();
+    let pam_user = std::env::var("PAM_USER").ok();
+    let passwd_contents = match std::fs::read_to_string("/etc/passwd") {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("nullg-login clear-cryptkey: failed to read /etc/passwd: {e}");
+            return if strict {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            };
+        }
+    };
+
+    let backend = LinuxKeyringBackend;
+    match run_clear_cryptkey(
+        pam_type.as_deref(),
+        pam_user.as_deref(),
+        &passwd_contents,
+        &backend,
+    ) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("nullg-login clear-cryptkey: {err}");
+            if strict {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn cmd_clear_cryptkey(_args: &[String]) -> ExitCode {
+    eprintln!("nullg-login: Linux kernel keyring clear-cryptkey requires Linux");
+    ExitCode::from(1)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(subcmd) = args.first() else {
@@ -288,6 +348,7 @@ fn main() -> ExitCode {
     match subcmd.as_str() {
         "greeter" => cmd_greeter(rest),
         "lock" => cmd_lock(rest),
+        "clear-cryptkey" => cmd_clear_cryptkey(rest),
         "check-oom" => cmd_check_oom(rest),
         "dump-templates" => cmd_dump_templates(),
         "-V" | "--version" => {

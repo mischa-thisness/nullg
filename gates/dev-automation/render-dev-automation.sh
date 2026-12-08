@@ -28,6 +28,7 @@ INITRD_MAC=""
 INITRD_DRIVER="r8152"
 INITRD_IFACE=""
 PUBKEY_INPUT=""
+UNLOCK_BIN=""
 OUT_DIR="./rendered-dev-automation"
 DO_VALIDATE=0
 
@@ -48,6 +49,7 @@ Optional arguments:
   --mac <aa:bb:cc:dd:ee:ff>  Pin USB Ethernet adapter by hardware MAC (recommended)
   --driver <module>          Fallback kernel driver match when --mac omitted (default: r8152)
   --iface <ifname>           Explicit interface name match (overrides --driver when --mac omitted)
+  --unlock-bin <path>        Path to compiled Rust nullg-initrd-unlock ELF binary (optional)
   --out-dir <dir>            Output staging directory (default: ./rendered-dev-automation)
   --validate                 Run Linux syntax & binary availability checks
   -h, --help                 Show this help text
@@ -223,6 +225,7 @@ while (( $# > 0 )); do
         --driver)          require_value "$1" "$#"; INITRD_DRIVER="$2"; shift 2 ;;
         --iface)           require_value "$1" "$#"; INITRD_IFACE="$2"; shift 2 ;;
         --pubkey)          require_value "$1" "$#"; PUBKEY_INPUT="$2"; shift 2 ;;
+        --unlock-bin)      require_value "$1" "$#"; UNLOCK_BIN="$2"; shift 2 ;;
         --out-dir)         require_value "$1" "$#"; OUT_DIR="$2"; shift 2 ;;
         --validate)        DO_VALIDATE=1; shift ;;
         -h|--help)         usage; exit 0 ;;
@@ -298,8 +301,21 @@ render_template \
     "${PREFIX_PATH}/etc/systemd/system/nullg-dev-uinput.service"
 
 cp "${HELPER_DIR}/install-nullg-dev-initrd-ssh" "${PREFIX_PATH}/etc/initcpio/install/nullg-dev-initrd-ssh"
-cp "${HELPER_DIR}/nullg-initrd-unlock"          "${PREFIX_PATH}/usr/lib/nullg/initrd/nullg-initrd-unlock"
 cp "${HELPER_DIR}/nullg-dev-verify.sh"          "${PREFIX_PATH}/usr/local/bin/nullg-dev-verify"
+
+if [[ -z "${UNLOCK_BIN}" ]]; then
+    REPO_CANDIDATE="$(cd "${SCRIPT_DIR}/../.." && pwd)/target/release/nullg-initrd-unlock"
+    if [[ -x "${REPO_CANDIDATE}" ]]; then
+        UNLOCK_BIN="${REPO_CANDIDATE}"
+    elif [[ -x "/usr/lib/nullg/initrd/nullg-initrd-unlock" ]]; then
+        UNLOCK_BIN="/usr/lib/nullg/initrd/nullg-initrd-unlock"
+    fi
+fi
+if [[ -n "${UNLOCK_BIN}" ]]; then
+    [[ -x "${UNLOCK_BIN}" ]] || die "--unlock-bin is not an executable file: ${UNLOCK_BIN}"
+    cp "${UNLOCK_BIN}" "${PREFIX_PATH}/usr/lib/nullg/initrd/nullg-initrd-unlock"
+    chmod 0755 "${PREFIX_PATH}/usr/lib/nullg/initrd/nullg-initrd-unlock"
+fi
 
 (
     umask 077
@@ -314,13 +330,10 @@ chmod 0644 \
     "${PREFIX_PATH}/etc/systemd/system/nullg-dev-uinput.service" \
     "${PREFIX_PATH}/etc/initcpio/install/nullg-dev-initrd-ssh"
 chmod 0600 "${PREFIX_PATH}/etc/nullg-initrd-ssh/authorized_keys"
-chmod 0755 \
-    "${PREFIX_PATH}/usr/lib/nullg/initrd/nullg-initrd-unlock" \
-    "${PREFIX_PATH}/usr/local/bin/nullg-dev-verify"
+chmod 0755 "${PREFIX_PATH}/usr/local/bin/nullg-dev-verify"
 
 if (( DO_VALIDATE == 1 )); then
     bash -n "${PREFIX_PATH}/etc/initcpio/install/nullg-dev-initrd-ssh"
-    bash -n "${PREFIX_PATH}/usr/lib/nullg/initrd/nullg-initrd-unlock"
     bash -n "${PREFIX_PATH}/usr/local/bin/nullg-dev-verify"
     if [[ "$(uname -s)" == "Linux" ]]; then
         for bin in tinysshd tinysshd-makekey grim ydotool ydotoold; do

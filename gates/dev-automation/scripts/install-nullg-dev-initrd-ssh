@@ -103,17 +103,12 @@ EOF
         fi
     fi
 
-    # 3. TinySSH binary, systemd password helpers & restricted unlock entrypoint
+    # 3. TinySSH binary + pure-Rust restricted unlock binary (zero bash/awk/sleep!)
     add_binary "$(command -v tinysshd)" /usr/bin/tinysshd
-    add_binary /usr/lib/systemd/systemd-reply-password
-    add_binary /usr/bin/systemd-tty-ask-password-agent
-    local util
-    for util in bash awk sleep uname; do
-        if command -v "${util}" >/dev/null 2>&1; then
-            add_binary "$(command -v "${util}")"
-        fi
-    done
-    add_file "${unlock_bin}" /usr/lib/nullg/initrd/nullg-initrd-unlock 0755
+    if [[ -x /usr/bin/systemd-tty-ask-password-agent ]]; then
+        add_binary /usr/bin/systemd-tty-ask-password-agent
+    fi
+    add_binary "${unlock_bin}" /usr/lib/nullg/initrd/nullg-initrd-unlock
 
     # Set root's login shell INSIDE INITRAMFS ONLY to the restricted unlock entrypoint
     if grep -q '^root:' "${BUILDROOT}/etc/passwd"; then

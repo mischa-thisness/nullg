@@ -466,6 +466,119 @@ def disallowedCatalogModels (content : String) : List String :=
   (models.filter (fun m => !catalogModelSafe m)).map (fun m =>
     s!"{String.ofList m.deviceIdentifier} (status={String.ofList m.status})")
 
+/-! ## 8. Single-Password Boot & Zero-Shell Runtime Auth Policy Auditors -/
+
+def activeHashLines (content : List Char) : List (List Char) :=
+  (splitLinesChars content).filter (fun l => !isHashCommentOrBlank l)
+
+def firstIndexContainingAux (idx : Nat) (needle : List Char) : List (List Char) → Option Nat
+  | [] => none
+  | line :: rest =>
+    if containsChars line needle then some idx
+    else firstIndexContainingAux (idx + 1) needle rest
+
+def firstIndexContaining (needle : List Char) (lines : List (List Char)) : Option Nat :=
+  firstIndexContainingAux 0 needle lines
+
+def pamLineForbiddenChars (line : List Char) : Bool :=
+  containsChars line "/bin/sh".toList ||
+  containsChars line "/bin/bash".toList ||
+  containsChars line "nullg-clear-cryptkey".toList ||
+  containsChars line "pam_fprintd".toList ||
+  containsChars line "aurora-xart".toList
+
+/-- Audit `/etc/pam.d/greetd`:
+    1. Zero shell helpers (`/bin/sh`, `/bin/bash`, legacy `nullg-clear-cryptkey`)
+       and zero biometric bypasses (`pam_fprintd`, `aurora-xart`) on active lines.
+    2. `pam_systemd_loadkey.so` appears strictly BEFORE `system-local-login`.
+    3. `pam_oo7.so` (including `auto_start`) and native Rust
+       `/usr/bin/nullg-login clear-cryptkey` are present on active lines. -/
+def checkGreetdPamChars (content : List Char) : Bool :=
+  let lines := activeHashLines content
+  let noForbidden := lines.all (fun l => !pamLineForbiddenChars l)
+  let hasOo7 := lines.any (fun l => containsChars l "pam_oo7.so".toList)
+  let hasOo7Auto := lines.any (fun l =>
+    containsChars l "pam_oo7.so".toList && containsChars l "auto_start".toList)
+  let hasRustClear := lines.any (fun l =>
+    containsChars l "/usr/bin/nullg-login clear-cryptkey".toList)
+  let loadkeyOrder :=
+    match firstIndexContaining "pam_systemd_loadkey.so".toList lines,
+          firstIndexContaining "system-local-login".toList lines with
+    | some iLoad, some iLogin => iLoad < iLogin
+    | _, _ => false
+  noForbidden && hasOo7 && hasOo7Auto && hasRustClear && loadkeyOrder
+
+def checkGreetdPamContent (content : String) : Bool :=
+  checkGreetdPamChars content.toList
+
+def greetdConfigLineForbiddenChars (line : List Char) : Bool :=
+  containsChars line "--user ".toList ||
+  containsChars line "--user=".toList ||
+  containsChars line "DISPLAY=".toList ||
+  containsChars line "xwayland".toList ||
+  containsChars line "pam_fprintd".toList ||
+  containsChars line "aurora-xart".toList
+
+/-- Audit `/etc/greetd/config.toml`:
+    1. Invokes native Rust `/usr/bin/nullg-login greeter`, `niri-session`, and
+       `--auto-single-user` under `user = "greeter"`.
+    2. Zero hardcoded usernames (`--user`), zero XWayland (`DISPLAY=`/`xwayland`),
+       and zero biometric bypasses. -/
+def checkGreetdConfigChars (content : List Char) : Bool :=
+  let lines := activeHashLines content
+  let noForbidden := lines.all (fun l => !greetdConfigLineForbiddenChars l)
+  let hasGreeterCmd := lines.any (fun l =>
+    containsChars l "/usr/bin/nullg-login greeter".toList &&
+    containsChars l "niri-session".toList &&
+    containsChars l "--auto-single-user".toList)
+  let hasGreeterUser := lines.any (fun l =>
+    containsChars l "user = \"greeter\"".toList)
+  noForbidden && hasGreeterCmd && hasGreeterUser
+
+def checkGreetdConfigContent (content : String) : Bool :=
+  checkGreetdConfigChars content.toList
+
+def greetdDropinLineForbiddenChars (line : List Char) : Bool :=
+  containsChars line "KeyringMode=private".toList ||
+  containsChars line "PrivateTmp=yes".toList
+
+/-- Audit `/usr/lib/systemd/system/greetd.service.d/10-nullg.conf`:
+    Requires `OOMScoreAdjust=-900`, `KeyringMode=inherit`, and
+    `WantedBy=graphical.target`; forbids `KeyringMode=private` and `PrivateTmp=yes`. -/
+def checkGreetdDropinChars (content : List Char) : Bool :=
+  let lines := activeHashLines content
+  let noForbidden := lines.all (fun l => !greetdDropinLineForbiddenChars l)
+  let hasOom := lines.any (fun l => containsChars l "OOMScoreAdjust=-900".toList)
+  let hasKeyring := lines.any (fun l => containsChars l "KeyringMode=inherit".toList)
+  let hasTarget := lines.any (fun l => containsChars l "WantedBy=graphical.target".toList)
+  noForbidden && hasOom && hasKeyring && hasTarget
+
+def checkGreetdDropinContent (content : String) : Bool :=
+  checkGreetdDropinChars content.toList
+
+def lockServiceLineForbiddenChars (line : List Char) : Bool :=
+  containsChars line "PrivateTmp=yes".toList ||
+  containsChars line "--allow-unprotected-oom".toList ||
+  containsChars line "pam_fprintd".toList ||
+  containsChars line "aurora-xart".toList
+
+/-- Audit `/usr/lib/systemd/user/nullg-lock.service`:
+    Requires `OOMScoreAdjust=-900`, `Before=sleep.target`, and
+    `/usr/bin/nullg-login lock --require-oom-protect`; forbids `PrivateTmp=yes`
+    (which spawns a user namespace that breaks setuid `unix_chkpwd`) and
+    `--allow-unprotected-oom`. -/
+def checkLockServiceChars (content : List Char) : Bool :=
+  let lines := activeHashLines content
+  let noForbidden := lines.all (fun l => !lockServiceLineForbiddenChars l)
+  let hasOom := lines.any (fun l => containsChars l "OOMScoreAdjust=-900".toList)
+  let hasSleep := lines.any (fun l => containsChars l "Before=sleep.target".toList)
+  let hasExec := lines.any (fun l =>
+    containsChars l "/usr/bin/nullg-login lock --require-oom-protect".toList)
+  noForbidden && hasOom && hasSleep && hasExec
+
+def checkLockServiceContent (content : String) : Bool :=
+  checkLockServiceChars content.toList
+
 /-! ## Formal Audit Soundness Theorems (0 `sorryAx`, 0 `Lean.ofReduceBool`) -/
 
 /-- Universally quantified soundness: ANY SoC token containing `t6031` (case-insensitive)
@@ -633,5 +746,91 @@ theorem systemd_units_rejects_disallowed (content : List Char) (u : List Char)
   · have htrue := List.all_eq_true.mp hall u hmem
     rw [hbad] at htrue
     cases htrue
+
+/-- Universally quantified soundness: ANY active line in `/etc/pam.d/greetd` matching
+    `pamLineForbiddenChars` (e.g. `/bin/sh`, `/bin/bash`, legacy `nullg-clear-cryptkey`,
+    `pam_fprintd`, or `aurora-xart`) causes `checkGreetdPamChars` to reject fail-closed. -/
+theorem greetd_pam_rejects_forbidden_line (content : List Char) (line : List Char)
+    (hmem : line ∈ activeHashLines content)
+    (hbad : pamLineForbiddenChars line = true) :
+    checkGreetdPamChars content = false := by
+  unfold checkGreetdPamChars
+  cases hall : (activeHashLines content).all (fun l => !pamLineForbiddenChars l)
+  · simp only [hall, Bool.false_and]
+  · have htrue := List.all_eq_true.mp hall line hmem
+    rw [hbad] at htrue
+    cases htrue
+
+/-- Universally quantified soundness: ANY active line in `/etc/greetd/config.toml`
+    containing a forbidden directive (hardcoded `--user`, `DISPLAY=`, `xwayland`,
+    `pam_fprintd`, `aurora-xart`) causes `checkGreetdConfigChars` to reject fail-closed. -/
+theorem greetd_config_rejects_forbidden_line (content : List Char) (line : List Char)
+    (hmem : line ∈ activeHashLines content)
+    (hbad : greetdConfigLineForbiddenChars line = true) :
+    checkGreetdConfigChars content = false := by
+  unfold checkGreetdConfigChars
+  cases hall : (activeHashLines content).all (fun l => !greetdConfigLineForbiddenChars l)
+  · simp only [hall, Bool.false_and]
+  · have htrue := List.all_eq_true.mp hall line hmem
+    rw [hbad] at htrue
+    cases htrue
+
+/-- Universally quantified soundness: ANY active line in `greetd.service.d/10-nullg.conf`
+    setting `KeyringMode=private` or `PrivateTmp=yes` causes `checkGreetdDropinChars`
+    to reject fail-closed. -/
+theorem greetd_dropin_rejects_forbidden_line (content : List Char) (line : List Char)
+    (hmem : line ∈ activeHashLines content)
+    (hbad : greetdDropinLineForbiddenChars line = true) :
+    checkGreetdDropinChars content = false := by
+  unfold checkGreetdDropinChars
+  cases hall : (activeHashLines content).all (fun l => !greetdDropinLineForbiddenChars l)
+  · simp only [hall, Bool.false_and]
+  · have htrue := List.all_eq_true.mp hall line hmem
+    rw [hbad] at htrue
+    cases htrue
+
+/-- Universally quantified soundness: ANY active line in `nullg-lock.service` setting
+    `PrivateTmp=yes` or `--allow-unprotected-oom` causes `checkLockServiceChars`
+    to reject fail-closed. -/
+theorem lock_service_rejects_forbidden_line (content : List Char) (line : List Char)
+    (hmem : line ∈ activeHashLines content)
+    (hbad : lockServiceLineForbiddenChars line = true) :
+    checkLockServiceChars content = false := by
+  unfold checkLockServiceChars
+  cases hall : (activeHashLines content).all (fun l => !lockServiceLineForbiddenChars l)
+  · simp only [hall, Bool.false_and]
+  · have htrue := List.all_eq_true.mp hall line hmem
+    rw [hbad] at htrue
+    cases htrue
+
+theorem greetd_pam_examples_sound :
+    checkGreetdPamChars
+      "pam_systemd_loadkey.so\nsystem-local-login\npam_oo7.so auto_start\n/usr/bin/nullg-login clear-cryptkey\n".toList = true ∧
+    checkGreetdPamChars
+      "system-local-login\npam_systemd_loadkey.so\npam_oo7.so auto_start\n/usr/bin/nullg-login clear-cryptkey\n".toList = false ∧
+    checkGreetdPamChars
+      "pam_systemd_loadkey.so\nsystem-local-login\npam_oo7.so auto_start\nnullg-clear-cryptkey\n".toList = false := by
+  decide
+
+theorem greetd_config_examples_sound :
+    checkGreetdConfigChars
+      "/usr/bin/nullg-login greeter niri-session --auto-single-user\nuser = \"greeter\"\n".toList = true ∧
+    checkGreetdConfigChars
+      "/usr/bin/nullg-login greeter niri-session --auto-single-user --user a\nuser = \"greeter\"\n".toList = false := by
+  decide
+
+theorem greetd_dropin_examples_sound :
+    checkGreetdDropinChars
+      "OOMScoreAdjust=-900\nKeyringMode=inherit\nWantedBy=graphical.target\n".toList = true ∧
+    checkGreetdDropinChars
+      "OOMScoreAdjust=-900\nKeyringMode=private\nWantedBy=graphical.target\n".toList = false := by
+  decide
+
+theorem lock_service_examples_sound :
+    checkLockServiceChars
+      "Before=sleep.target\n/usr/bin/nullg-login lock --require-oom-protect\nOOMScoreAdjust=-900\n".toList = true ∧
+    checkLockServiceChars
+      "Before=sleep.target\n/usr/bin/nullg-login lock --require-oom-protect\nOOMScoreAdjust=-900\nPrivateTmp=yes\n".toList = false := by
+  decide
 
 end NullgVerify.PolicyAudit
