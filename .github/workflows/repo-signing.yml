@@ -169,8 +169,8 @@ jobs:
           path: out/repository/
           retention-days: 30
 
-  publish-testing-pages:
-    name: Publish Signed [nullg] Testing Feed to GitHub Pages
+  stage-testing-pages:
+    name: Verify & Stage Signed [nullg] Testing Feed for Pages
     needs: sign-testing
     if: ${{ inputs.channel == 'testing' && !inputs.dry_run && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
@@ -178,9 +178,6 @@ jobs:
       contents: read
       pages: write
       id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -303,6 +300,19 @@ jobs:
         with:
           path: pages-site
           include-hidden-files: true
+
+  publish-testing-pages:
+    name: Deploy Signed [nullg] Testing Feed to GitHub Pages
+    needs: stage-testing-pages
+    if: ${{ inputs.channel == 'testing' && !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy signed testing feed to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
