@@ -7,18 +7,19 @@ use nullg_login::greetd::{
     GreeterPrompt, Request, Response, MAX_IPC_FRAME_BYTES,
 };
 use nullg_login::lock_state::{
-    LockBackend, LockController, LockError, LockEvent, LockState, LockVisualStatus, OutputId,
-    VtGuard,
+    BestEffortVtGuard, LockBackend, LockController, LockError, LockEvent, LockState,
+    LockVisualStatus, OutputId, VtGuard,
 };
 use nullg_login::oom::{
     check_oom_score_adj, parse_oom_score_adj, validate_embedded_templates, OomError,
     OOM_SCORE_ADJ_REQUIRED, TEMPLATE_GREETD_CONFIG, TEMPLATE_GREETD_SYSTEMD_DROPIN,
     TEMPLATE_LOCK_SERVICE, TEMPLATE_PAM_GREETD,
 };
+use nullg_login::render::{palette_for_status, write_lock_frame};
 use nullg_login::secret::{scrub_bytes, SecretString};
 use nullg_login::wayland_wire::{
-    self, decode_next_message, map_evdev_key, opcodes, EvdevKeyAction, PayloadReader, WireError,
-    WL_DISPLAY_ID,
+    self, decode_next_message, map_evdev_key, map_evdev_key_with_mods, opcodes, EvdevKeyAction,
+    PayloadReader, WireError, WL_DISPLAY_ID,
 };
 use std::collections::VecDeque;
 use std::io::{self, Cursor, Read, Write};
@@ -882,4 +883,169 @@ fn adversarial_pam_auth_failure_flood_and_input_cap_keep_lock_closed() {
     for bad_raw in ["", "-1001", "1001", "abc", "-900x"] {
         assert!(parse_oom_score_adj(bad_raw).is_err());
     }
+}
+
+// ============================================================================
+// 6. Step 4.6 Live-Hardware Regression Tests (UID 1000 VT fallback, CapsLock,
+//    SHM wl_buffer lifecycle, and OLED Neon ARGB8888 lock frame renderer)
+// ============================================================================
+
+#[test]
+fn best_effort_vt_guard_falls_back_unprivileged_and_enforces_when_privileged() {
+    // Case A: unprivileged UID 1000 (`ioctl(VT_LOCKSWITCH)` returns EPERM) falls
+    // back cleanly while preserving full `ext_session_lock_v1` fail-closed state machine.
+    let trace = TraceLog::default();
+    let vt_unpriv = BestEffortVtGuard::with_guard(MockVtGuard {
+        trace: trace.clone(),
+        locked: false,
+        fail_lock: true,
+    });
+    let backend = MockLockBackend {
+        trace: trace.clone(),
+        outputs: vec![1],
+        events: VecDeque::from(vec![
+            LockEvent::Locked,
+            LockEvent::InputChar('o'),
+            LockEvent::InputChar('k'),
+            LockEvent::InputSubmit,
+        ]),
+        fail_start: false,
+        fail_attach: false,
+        unlocked_called: false,
+        statuses: Vec::new(),
+    };
+    let auth = MockAuth {
+        trace: trace.clone(),
+        expected_user: "mischa".to_owned(),
+        expected_password: "ok".to_owned(),
+        force_error: false,
+    };
+
+    let mut ctrl = LockController::new("mischa".to_owned(), backend, vt_unpriv, auth);
+    ctrl.run_until_unlocked()
+        .expect("UID 1000 lock must succeed via ext_session_lock_v1 fallback");
+    assert_eq!(ctrl.state(), LockState::Unlocked);
+    assert!(!ctrl.vt_guard().is_native_vt_locked());
+    assert_eq!(ctrl.vt_guard().fallback_reason(), Some("EPERM"));
+    assert!(ctrl.backend().unlocked_called);
+
+    // Case B: privileged caller (`CAP_SYS_TTY_CONFIG`) enforces real VT_LOCKSWITCH
+    // and NEVER releases it on unexpected compositor `Finished`!
+    let trace_priv = TraceLog::default();
+    let vt_priv = BestEffortVtGuard::with_guard(MockVtGuard {
+        trace: trace_priv.clone(),
+        locked: false,
+        fail_lock: false,
+    });
+    let backend_priv = MockLockBackend {
+        trace: trace_priv.clone(),
+        outputs: vec![1],
+        events: VecDeque::from(vec![LockEvent::Locked, LockEvent::Finished]),
+        fail_start: false,
+        fail_attach: false,
+        unlocked_called: false,
+        statuses: Vec::new(),
+    };
+    let auth_priv = MockAuth {
+        trace: trace_priv.clone(),
+        expected_user: "mischa".to_owned(),
+        expected_password: "ok".to_owned(),
+        force_error: false,
+    };
+
+    let mut ctrl_priv = LockController::new("mischa".to_owned(), backend_priv, vt_priv, auth_priv);
+    let err = ctrl_priv
+        .run_until_unlocked()
+        .expect_err("Finished before auth must fail closed");
+    assert!(matches!(err, LockError::FailClosed(_)));
+    assert!(ctrl_priv.vt_guard().is_native_vt_locked());
+    assert!(ctrl_priv.vt_guard().is_vt_locked());
+    assert!(!trace_priv.snapshot().iter().any(|s| s == "VT_UNLOCKSWITCH"));
+}
+
+#[test]
+fn wayland_wire_destroy_requests_and_caps_ctrl_modifiers() {
+    // Buffer/surface/lock-surface destroy wire frames are exact 8-byte headers.
+    let buf_del = wayland_wire::req_buffer_destroy(42);
+    let (m, n) = decode_next_message(&buf_del).unwrap().unwrap();
+    assert_eq!(n, 8);
+    assert_eq!(m.object_id, 42);
+    assert_eq!(m.opcode, opcodes::BUFFER_DESTROY);
+
+    let surf_del = wayland_wire::req_surface_destroy(17);
+    let (m, n) = decode_next_message(&surf_del).unwrap().unwrap();
+    assert_eq!(n, 8);
+    assert_eq!(m.object_id, 17);
+    assert_eq!(m.opcode, opcodes::SURFACE_DESTROY);
+
+    let ls_del = wayland_wire::req_lock_surface_destroy(18);
+    let (m, n) = decode_next_message(&ls_del).unwrap().unwrap();
+    assert_eq!(n, 8);
+    assert_eq!(m.object_id, 18);
+    assert_eq!(m.opcode, opcodes::LOCK_SURFACE_DESTROY);
+
+    // CapsLock affects letters via XOR with Shift, NOT digits/symbols.
+    assert_eq!(
+        map_evdev_key_with_mods(30, true, false, true, false),
+        EvdevKeyAction::Char('A')
+    );
+    assert_eq!(
+        map_evdev_key_with_mods(30, true, true, true, false),
+        EvdevKeyAction::Char('a')
+    );
+    assert_eq!(
+        map_evdev_key_with_mods(2, true, false, true, false),
+        EvdevKeyAction::Char('1')
+    );
+    assert_eq!(
+        map_evdev_key_with_mods(2, true, true, true, false),
+        EvdevKeyAction::Char('!')
+    );
+    // Ctrl+U and Ctrl+Backspace clear buffered password cleanly.
+    assert_eq!(
+        map_evdev_key_with_mods(22, true, false, false, true),
+        EvdevKeyAction::Clear
+    );
+    assert_eq!(
+        map_evdev_key_with_mods(14, true, false, false, true),
+        EvdevKeyAction::Clear
+    );
+    assert_eq!(
+        map_evdev_key_with_mods(30, true, false, false, true),
+        EvdevKeyAction::Ignore
+    );
+}
+
+#[test]
+fn oled_lock_frame_renderer_dimensions_and_non_echo_dot_states() {
+    let mut idle = Vec::new();
+    write_lock_frame(&mut idle, 480, 240, LockVisualStatus::Locked { input_len: 0 })
+        .expect("render idle");
+    assert_eq!(idle.len(), 480 * 240 * 4);
+
+    let mut typed = Vec::new();
+    write_lock_frame(&mut typed, 480, 240, LockVisualStatus::Locked { input_len: 5 })
+        .expect("render typed");
+    assert_eq!(typed.len(), 480 * 240 * 4);
+    assert_ne!(idle, typed, "typing must update non-echo bullet indicators");
+
+    let mut denied = Vec::new();
+    write_lock_frame(
+        &mut denied,
+        480,
+        240,
+        LockVisualStatus::AuthDenied { failed_attempts: 1 },
+    )
+    .expect("render denied");
+    assert_eq!(denied.len(), 480 * 240 * 4);
+    let corner_denied = u32::from_ne_bytes([denied[0], denied[1], denied[2], denied[3]]);
+    assert_eq!(
+        corner_denied,
+        palette_for_status(LockVisualStatus::AuthDenied { failed_attempts: 1 }).background
+    );
+
+    // Tiny degenerate surface never panics and writes exact byte length.
+    let mut tiny = Vec::new();
+    write_lock_frame(&mut tiny, 8, 8, LockVisualStatus::FailedClosed).expect("render tiny");
+    assert_eq!(tiny.len(), 8 * 8 * 4);
 }

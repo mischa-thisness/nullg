@@ -48,6 +48,7 @@ pub mod opcodes {
 
     // wl_buffer
     pub const BUFFER_DESTROY: u16 = 0;
+    pub const BUFFER_EVENT_RELEASE: u16 = 0;
 
     // wl_surface
     pub const SURFACE_DESTROY: u16 = 0;
@@ -307,6 +308,14 @@ pub fn req_shm_pool_destroy(pool_id: u32) -> Vec<u8> {
     encode_message(pool_id, opcodes::SHM_POOL_DESTROY, &[]).expect("fixed 8-byte frame")
 }
 
+pub fn req_buffer_destroy(buffer_id: u32) -> Vec<u8> {
+    encode_message(buffer_id, opcodes::BUFFER_DESTROY, &[]).expect("fixed 8-byte frame")
+}
+
+pub fn req_surface_destroy(surface_id: u32) -> Vec<u8> {
+    encode_message(surface_id, opcodes::SURFACE_DESTROY, &[]).expect("fixed 8-byte frame")
+}
+
 pub fn req_surface_attach(surface_id: u32, buffer_id: u32, x: i32, y: i32) -> Vec<u8> {
     let mut p = Vec::with_capacity(12);
     push_u32(&mut p, buffer_id);
@@ -367,6 +376,10 @@ pub fn req_lock_destroy(lock_id: u32) -> Vec<u8> {
     encode_message(lock_id, opcodes::LOCK_DESTROY, &[]).expect("fixed 8-byte frame")
 }
 
+pub fn req_lock_surface_destroy(lock_surface_id: u32) -> Vec<u8> {
+    encode_message(lock_surface_id, opcodes::LOCK_SURFACE_DESTROY, &[]).expect("fixed 8-byte frame")
+}
+
 pub fn req_lock_surface_ack_configure(lock_surface_id: u32, serial: u32) -> Vec<u8> {
     let mut p = Vec::with_capacity(4);
     push_u32(&mut p, serial);
@@ -392,6 +405,21 @@ pub enum EvdevKeyAction {
 /// current Shift modifier state to a lockscreen input action.
 #[must_use]
 pub fn map_evdev_key(keycode: u32, pressed: bool, shift: bool) -> EvdevKeyAction {
+    map_evdev_key_with_mods(keycode, pressed, shift, false, false)
+}
+
+/// Map a Linux evdev keycode with full Shift, CapsLock, and Ctrl modifier state.
+///
+/// Letters respect `shift ^ caps_lock`; digits and punctuation respect `shift`
+/// only (standard US ANSI). `Ctrl+U` and `Ctrl+Backspace` emit `Clear`.
+#[must_use]
+pub fn map_evdev_key_with_mods(
+    keycode: u32,
+    pressed: bool,
+    shift: bool,
+    caps_lock: bool,
+    ctrl: bool,
+) -> EvdevKeyAction {
     // Left Shift (42) / Right Shift (54)
     if keycode == 42 || keycode == 54 {
         return if pressed {
@@ -403,9 +431,16 @@ pub fn map_evdev_key(keycode: u32, pressed: bool, shift: bool) -> EvdevKeyAction
     if !pressed {
         return EvdevKeyAction::Ignore;
     }
+    if ctrl {
+        return match keycode {
+            14 | 22 => EvdevKeyAction::Clear, // Ctrl+Backspace / Ctrl+U
+            _ => EvdevKeyAction::Ignore,
+        };
+    }
+    let alpha_upper = shift ^ caps_lock;
     match keycode {
-        1 => EvdevKeyAction::Clear,     // KEY_ESC
-        14 => EvdevKeyAction::Backspace, // KEY_BACKSPACE
+        1 => EvdevKeyAction::Clear,        // KEY_ESC
+        14 => EvdevKeyAction::Backspace,   // KEY_BACKSPACE
         28 | 96 => EvdevKeyAction::Submit, // KEY_ENTER / KEY_KPENTER
         57 => EvdevKeyAction::Char(' '),   // KEY_SPACE
         2 => EvdevKeyAction::Char(if shift { '!' } else { '1' }),
@@ -420,38 +455,38 @@ pub fn map_evdev_key(keycode: u32, pressed: bool, shift: bool) -> EvdevKeyAction
         11 => EvdevKeyAction::Char(if shift { ')' } else { '0' }),
         12 => EvdevKeyAction::Char(if shift { '_' } else { '-' }),
         13 => EvdevKeyAction::Char(if shift { '+' } else { '=' }),
-        16 => EvdevKeyAction::Char(if shift { 'Q' } else { 'q' }),
-        17 => EvdevKeyAction::Char(if shift { 'W' } else { 'w' }),
-        18 => EvdevKeyAction::Char(if shift { 'E' } else { 'e' }),
-        19 => EvdevKeyAction::Char(if shift { 'R' } else { 'r' }),
-        20 => EvdevKeyAction::Char(if shift { 'T' } else { 't' }),
-        21 => EvdevKeyAction::Char(if shift { 'Y' } else { 'y' }),
-        22 => EvdevKeyAction::Char(if shift { 'U' } else { 'u' }),
-        23 => EvdevKeyAction::Char(if shift { 'I' } else { 'i' }),
-        24 => EvdevKeyAction::Char(if shift { 'O' } else { 'o' }),
-        25 => EvdevKeyAction::Char(if shift { 'P' } else { 'p' }),
+        16 => EvdevKeyAction::Char(if alpha_upper { 'Q' } else { 'q' }),
+        17 => EvdevKeyAction::Char(if alpha_upper { 'W' } else { 'w' }),
+        18 => EvdevKeyAction::Char(if alpha_upper { 'E' } else { 'e' }),
+        19 => EvdevKeyAction::Char(if alpha_upper { 'R' } else { 'r' }),
+        20 => EvdevKeyAction::Char(if alpha_upper { 'T' } else { 't' }),
+        21 => EvdevKeyAction::Char(if alpha_upper { 'Y' } else { 'y' }),
+        22 => EvdevKeyAction::Char(if alpha_upper { 'U' } else { 'u' }),
+        23 => EvdevKeyAction::Char(if alpha_upper { 'I' } else { 'i' }),
+        24 => EvdevKeyAction::Char(if alpha_upper { 'O' } else { 'o' }),
+        25 => EvdevKeyAction::Char(if alpha_upper { 'P' } else { 'p' }),
         26 => EvdevKeyAction::Char(if shift { '{' } else { '[' }),
         27 => EvdevKeyAction::Char(if shift { '}' } else { ']' }),
-        30 => EvdevKeyAction::Char(if shift { 'A' } else { 'a' }),
-        31 => EvdevKeyAction::Char(if shift { 'S' } else { 's' }),
-        32 => EvdevKeyAction::Char(if shift { 'D' } else { 'd' }),
-        33 => EvdevKeyAction::Char(if shift { 'F' } else { 'f' }),
-        34 => EvdevKeyAction::Char(if shift { 'G' } else { 'g' }),
-        35 => EvdevKeyAction::Char(if shift { 'H' } else { 'h' }),
-        36 => EvdevKeyAction::Char(if shift { 'J' } else { 'j' }),
-        37 => EvdevKeyAction::Char(if shift { 'K' } else { 'k' }),
-        38 => EvdevKeyAction::Char(if shift { 'L' } else { 'l' }),
+        30 => EvdevKeyAction::Char(if alpha_upper { 'A' } else { 'a' }),
+        31 => EvdevKeyAction::Char(if alpha_upper { 'S' } else { 's' }),
+        32 => EvdevKeyAction::Char(if alpha_upper { 'D' } else { 'd' }),
+        33 => EvdevKeyAction::Char(if alpha_upper { 'F' } else { 'f' }),
+        34 => EvdevKeyAction::Char(if alpha_upper { 'G' } else { 'g' }),
+        35 => EvdevKeyAction::Char(if alpha_upper { 'H' } else { 'h' }),
+        36 => EvdevKeyAction::Char(if alpha_upper { 'J' } else { 'j' }),
+        37 => EvdevKeyAction::Char(if alpha_upper { 'K' } else { 'k' }),
+        38 => EvdevKeyAction::Char(if alpha_upper { 'L' } else { 'l' }),
         39 => EvdevKeyAction::Char(if shift { ':' } else { ';' }),
         40 => EvdevKeyAction::Char(if shift { '"' } else { '\'' }),
         41 => EvdevKeyAction::Char(if shift { '~' } else { '`' }),
         43 => EvdevKeyAction::Char(if shift { '|' } else { '\\' }),
-        44 => EvdevKeyAction::Char(if shift { 'Z' } else { 'z' }),
-        45 => EvdevKeyAction::Char(if shift { 'X' } else { 'x' }),
-        46 => EvdevKeyAction::Char(if shift { 'C' } else { 'c' }),
-        47 => EvdevKeyAction::Char(if shift { 'V' } else { 'v' }),
-        48 => EvdevKeyAction::Char(if shift { 'B' } else { 'b' }),
-        49 => EvdevKeyAction::Char(if shift { 'N' } else { 'n' }),
-        50 => EvdevKeyAction::Char(if shift { 'M' } else { 'm' }),
+        44 => EvdevKeyAction::Char(if alpha_upper { 'Z' } else { 'z' }),
+        45 => EvdevKeyAction::Char(if alpha_upper { 'X' } else { 'x' }),
+        46 => EvdevKeyAction::Char(if alpha_upper { 'C' } else { 'c' }),
+        47 => EvdevKeyAction::Char(if alpha_upper { 'V' } else { 'v' }),
+        48 => EvdevKeyAction::Char(if alpha_upper { 'B' } else { 'b' }),
+        49 => EvdevKeyAction::Char(if alpha_upper { 'N' } else { 'n' }),
+        50 => EvdevKeyAction::Char(if alpha_upper { 'M' } else { 'm' }),
         51 => EvdevKeyAction::Char(if shift { '<' } else { ',' }),
         52 => EvdevKeyAction::Char(if shift { '>' } else { '.' }),
         53 => EvdevKeyAction::Char(if shift { '?' } else { '/' }),

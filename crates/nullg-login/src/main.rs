@@ -14,7 +14,7 @@ fn print_usage() {
     eprintln!(
         "Usage:\n  \
          nullg-login greeter [--cmd <session_cmd>] [--sock <greetd_sock>] [--user <username>]\n  \
-         nullg-login lock [--user <username>] [--require-oom-protect] [--allow-unprotected-oom] [--no-vt-lock]\n  \
+         nullg-login lock [--user <username>] [--require-oom-protect] [--allow-unprotected-oom] [--require-vt-lock] [--no-vt-lock]\n  \
          nullg-login check-oom [--score <int>]\n  \
          nullg-login dump-templates"
     );
@@ -118,21 +118,33 @@ fn cmd_greeter(args: &[String]) -> ExitCode {
         }
     }
 
-    let mut client = match connect_greetd(sock_override.as_deref()) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("nullg-login: {e}");
-            return ExitCode::from(1);
-        }
-    };
     let mut prompt = TtyGreeterPrompt;
-    match run_greeter_once(&mut client, &mut prompt, &cfg) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("nullg-login: {e}");
-            ExitCode::from(1)
+    println!("\nNullG v3.2 — pure-Wayland login ({})", cfg.session_cmd.join(" "));
+    const MAX_ATTEMPTS: usize = 5;
+    for attempt in 1..=MAX_ATTEMPTS {
+        let mut client = match connect_greetd(sock_override.as_deref()) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("nullg-login: {e}");
+                return ExitCode::from(1);
+            }
+        };
+        match run_greeter_once(&mut client, &mut prompt, &cfg) {
+            Ok(()) => return ExitCode::SUCCESS,
+            Err(
+                ref e @ (nullg_login::greetd::GreetdError::AuthFailed(_)
+                | nullg_login::greetd::GreetdError::InvalidSessionConfig(_)),
+            ) if attempt < MAX_ATTEMPTS => {
+                eprintln!("nullg-login: {e}");
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            Err(e) => {
+                eprintln!("nullg-login: {e}");
+                return ExitCode::from(1);
+            }
         }
     }
+    ExitCode::from(1)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -145,11 +157,20 @@ fn cmd_greeter(_args: &[String]) -> ExitCode {
 fn cmd_lock(args: &[String]) -> ExitCode {
     use nullg_login::auth::PamHelperAuthBackend;
     use nullg_login::linux_sys::{LinuxVtGuard, WaylandLockBackend};
-    use nullg_login::lock_state::{DisabledVtGuard, LockController};
+    use nullg_login::lock_state::{BestEffortVtGuard, DisabledVtGuard, LockController};
 
-    let mut user = std::env::var("USER").unwrap_or_default();
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum VtPolicy {
+        BestEffort,
+        Strict,
+        Disabled,
+    }
+
+    let mut user = std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_default();
     let mut require_oom = true;
-    let mut use_vt_lock = true;
+    let mut vt_policy = VtPolicy::BestEffort;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -169,8 +190,12 @@ fn cmd_lock(args: &[String]) -> ExitCode {
                 require_oom = false;
                 i += 1;
             }
+            "--require-vt-lock" => {
+                vt_policy = VtPolicy::Strict;
+                i += 1;
+            }
             "--no-vt-lock" => {
-                use_vt_lock = false;
+                vt_policy = VtPolicy::Disabled;
                 i += 1;
             }
             other => {
@@ -201,19 +226,30 @@ fn cmd_lock(args: &[String]) -> ExitCode {
     };
     let auth = PamHelperAuthBackend::default();
 
-    let result = if use_vt_lock {
-        let vt = match LinuxVtGuard::open_default() {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("nullg-login lock: fail-closed (VT guard unavailable): {e}");
-                return ExitCode::from(1);
-            }
-        };
-        let mut ctrl = LockController::new(user, backend, vt, auth);
-        ctrl.run_until_unlocked()
-    } else {
-        let mut ctrl = LockController::new(user, backend, DisabledVtGuard::default(), auth);
-        ctrl.run_until_unlocked()
+    let result = match vt_policy {
+        VtPolicy::Strict => {
+            let vt = match LinuxVtGuard::open_default() {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("nullg-login lock: fail-closed (VT guard unavailable): {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let mut ctrl = LockController::new(user, backend, vt, auth);
+            ctrl.run_until_unlocked()
+        }
+        VtPolicy::BestEffort => {
+            let vt = match LinuxVtGuard::open_default() {
+                Ok(v) => BestEffortVtGuard::with_guard(v),
+                Err(e) => BestEffortVtGuard::unavailable(e),
+            };
+            let mut ctrl = LockController::new(user, backend, vt, auth);
+            ctrl.run_until_unlocked()
+        }
+        VtPolicy::Disabled => {
+            let mut ctrl = LockController::new(user, backend, DisabledVtGuard::default(), auth);
+            ctrl.run_until_unlocked()
+        }
     };
 
     match result {

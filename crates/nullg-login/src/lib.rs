@@ -20,6 +20,8 @@ pub mod lock_state;
 #[forbid(unsafe_code)]
 pub mod oom;
 #[forbid(unsafe_code)]
+pub mod render;
+#[forbid(unsafe_code)]
 pub mod secret;
 #[forbid(unsafe_code)]
 pub mod wayland_wire;

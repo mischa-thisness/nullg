@@ -109,6 +109,15 @@ pub fn validate_embedded_templates() -> Result<(), String> {
     if !TEMPLATE_LOCK_SERVICE.contains("Before=sleep.target") {
         return Err("nullg-lock.service missing Before=sleep.target ordering".to_owned());
     }
+    if TEMPLATE_LOCK_SERVICE
+        .lines()
+        .any(|line| line.trim() == "PrivateTmp=yes")
+    {
+        return Err(
+            "nullg-lock.service must NOT enable PrivateTmp=yes in a systemd --user unit (creates unprivileged userns breaking setuid unix_chkpwd)"
+                .to_owned(),
+        );
+    }
     if !TEMPLATE_PAM_GREETD.contains("pam_oo7.so") {
         return Err("pam.d/greetd missing pam_oo7.so integration".to_owned());
     }

@@ -135,6 +135,106 @@ impl VtGuard for DisabledVtGuard {
     }
 }
 
+/// Best-effort VT guard for unprivileged Wayland user sessions (`UID 1000`
+/// without `CAP_SYS_TTY_CONFIG`).
+///
+/// If an inner `VtGuard` succeeds in acquiring kernel `VT_LOCKSWITCH`, strict
+/// fail-closed VT lock/unlock ordering applies. Otherwise (no controlling TTY
+/// or kernel `EPERM`/`EACCES`), records the diagnostic reason and relies on
+/// the Wayland compositor's fail-closed `ext_session_lock_v1` protocol.
+#[derive(Debug)]
+pub struct BestEffortVtGuard<V> {
+    inner: Option<V>,
+    native_locked: bool,
+    engaged: bool,
+    fallback_reason: Option<String>,
+}
+
+impl<V> BestEffortVtGuard<V> {
+    /// Wrap an opened `VtGuard` with best-effort fallback on ioctl failure.
+    #[must_use]
+    pub fn with_guard(inner: V) -> Self {
+        Self {
+            inner: Some(inner),
+            native_locked: false,
+            engaged: false,
+            fallback_reason: None,
+        }
+    }
+
+    /// Construct a guard that already fell back while opening the VT device.
+    #[must_use]
+    pub fn unavailable(reason: String) -> Self {
+        Self {
+            inner: None,
+            native_locked: false,
+            engaged: false,
+            fallback_reason: Some(reason),
+        }
+    }
+
+    /// Returns `true` iff kernel `VT_LOCKSWITCH` is actively held.
+    #[must_use]
+    pub fn is_native_vt_locked(&self) -> bool {
+        self.native_locked
+    }
+
+    /// Returns the diagnostic reason if kernel `VT_LOCKSWITCH` was unavailable.
+    #[must_use]
+    pub fn fallback_reason(&self) -> Option<&str> {
+        self.fallback_reason.as_deref()
+    }
+}
+
+impl<V: VtGuard> VtGuard for BestEffortVtGuard<V> {
+    fn lock_vt_switch(&mut self) -> Result<(), String> {
+        if let Some(ref mut inner) = self.inner {
+            match inner.lock_vt_switch() {
+                Ok(()) => {
+                    self.native_locked = true;
+                    self.engaged = true;
+                    return Ok(());
+                }
+                Err(e) => {
+                    eprintln!(
+                        "nullg-login lock: VT_LOCKSWITCH unavailable ({e}); continuing with compositor ext_session_lock_v1"
+                    );
+                    self.fallback_reason = Some(e);
+                    self.native_locked = false;
+                    self.engaged = true;
+                    return Ok(());
+                }
+            }
+        }
+        if let Some(ref reason) = self.fallback_reason {
+            eprintln!(
+                "nullg-login lock: VT_LOCKSWITCH unavailable ({reason}); continuing with compositor ext_session_lock_v1"
+            );
+        }
+        self.engaged = true;
+        Ok(())
+    }
+
+    fn unlock_vt_switch(&mut self) -> Result<(), String> {
+        if self.native_locked {
+            if let Some(ref mut inner) = self.inner {
+                inner.unlock_vt_switch()?;
+            }
+            self.native_locked = false;
+        }
+        self.engaged = false;
+        Ok(())
+    }
+
+    fn is_vt_locked(&self) -> bool {
+        if self.native_locked {
+            self.inner.as_ref().is_some_and(VtGuard::is_vt_locked)
+        } else {
+            self.engaged
+        }
+    }
+}
+
 /// Abstraction over the Wayland `ext_session_lock_v1` client transport.
 pub trait LockBackend {
     /// Initiate `ext_session_lock_manager_v1::lock()` and bind surfaces for all
@@ -152,6 +252,11 @@ pub trait LockBackend {
 
     /// Block/poll for the next Wayland/input event.
     fn next_event(&mut self) -> Result<LockEvent, String>;
+
+    /// Optional readiness notification fired strictly after the compositor
+    /// acknowledges `ext_session_lock_v1::locked` and the initial lock surface
+    /// has been rendered.
+    fn on_locked_confirmed(&mut self) {}
 }
 
 /// Fail-closed session lock controller orchestrating `LockBackend`, `VtGuard`,
@@ -289,6 +394,7 @@ impl<B: LockBackend, V: VtGuard, A: AuthBackend> LockController<B, V, A> {
                     let _ = self
                         .backend
                         .render_status(LockVisualStatus::Locked { input_len: 0 });
+                    self.backend.on_locked_confirmed();
                     Ok(false)
                 }
                 LockState::Locked => Ok(false),

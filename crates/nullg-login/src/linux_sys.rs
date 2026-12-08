@@ -12,17 +12,19 @@
 
 use crate::greetd::{GreetdClient, GreetdError, GreeterPrompt};
 use crate::lock_state::{LockBackend, LockEvent, LockVisualStatus, OutputId, VtGuard};
+use crate::render::write_lock_frame;
 use crate::secret::SecretString;
 use crate::wayland_wire::{
-    self, decode_next_message, map_evdev_key, opcodes, EvdevKeyAction, PayloadReader, RawMessage,
-    WL_DISPLAY_ID, WL_SHM_FORMAT_ARGB8888,
+    self, decode_next_message, map_evdev_key_with_mods, opcodes, EvdevKeyAction, PayloadReader,
+    RawMessage, WL_DISPLAY_ID, WL_SHM_FORMAT_ARGB8888,
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::CString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, Write};
+use std::os::linux::net::SocketAddrExt;
 use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{SocketAddr, UnixDatagram, UnixStream};
 use std::path::PathBuf;
 
 /// Linux `<linux/vt.h>` ioctl numbers (identical on `x86_64` and `aarch64`).
@@ -146,10 +148,13 @@ impl GreeterPrompt for TtyGreeterPrompt {
             .and_then(|()| stdout.flush())
             .map_err(|e| GreetdError::Io(e.to_string()))?;
         let mut line = String::new();
-        io::stdin()
+        let n = io::stdin()
             .lock()
             .read_line(&mut line)
             .map_err(|e| GreetdError::Io(e.to_string()))?;
+        if n == 0 {
+            return Err(GreetdError::Io("unexpected EOF on greeter TTY".to_owned()));
+        }
         Ok(line.trim_end_matches(&['\r', '\n'][..]).to_owned())
     }
 
@@ -161,12 +166,26 @@ impl GreeterPrompt for TtyGreeterPrompt {
             .map_err(|e| GreetdError::Io(e.to_string()))?;
 
         let stdin = io::stdin();
-        let _no_echo = NoEchoGuard::disable_echo(stdin.as_raw_fd()).ok();
+        let fd = stdin.as_raw_fd();
+        // SAFETY: `isatty` is a standard read-only POSIX query on stdin fd.
+        let is_tty = unsafe { libc::isatty(fd) } != 0;
+        let _no_echo = match NoEchoGuard::disable_echo(fd) {
+            Ok(g) => Some(g),
+            Err(e) if is_tty => {
+                return Err(GreetdError::Io(format!(
+                    "refusing password prompt: failed to disable TTY echo: {e}"
+                )));
+            }
+            Err(_) => None,
+        };
         let mut line = String::new();
         let read_res = stdin.lock().read_line(&mut line);
         drop(_no_echo);
         let _ = stdout.write_all(b"\n").and_then(|()| stdout.flush());
-        read_res.map_err(|e| GreetdError::Io(e.to_string()))?;
+        let n = read_res.map_err(|e| GreetdError::Io(e.to_string()))?;
+        if n == 0 {
+            return Err(GreetdError::Io("unexpected EOF reading password".to_owned()));
+        }
 
         while matches!(line.bytes().last(), Some(b'\n' | b'\r')) {
             line.pop();
@@ -183,8 +202,32 @@ impl GreeterPrompt for TtyGreeterPrompt {
     }
 }
 
-/// Create an anonymous Linux `memfd` filled with solid ARGB8888 pixels.
-fn create_solid_shm_fd(width: u32, height: u32, argb: u32) -> Result<(OwnedFd, i32), String> {
+/// Notify systemd (`Type=notify`) that the session lock is active (`READY=1`).
+fn sd_notify_ready() {
+    let Ok(sock_path) = std::env::var("NOTIFY_SOCKET") else {
+        return;
+    };
+    if sock_path.is_empty() {
+        return;
+    }
+    let Ok(dgram) = UnixDatagram::unbound() else {
+        return;
+    };
+    if let Some(abstract_name) = sock_path.strip_prefix('@') {
+        if let Ok(addr) = SocketAddr::from_abstract_name(abstract_name.as_bytes()) {
+            let _ = dgram.send_to_addr(b"READY=1\n", &addr);
+        }
+    } else {
+        let _ = dgram.send_to(b"READY=1\n", &sock_path);
+    }
+}
+
+/// Create an anonymous Linux `memfd` rendered with the OLED Neon lockscreen UI.
+fn create_lock_shm_fd(
+    width: u32,
+    height: u32,
+    status: LockVisualStatus,
+) -> Result<(OwnedFd, i32), String> {
     let pixel_count = (width as usize)
         .checked_mul(height as usize)
         .ok_or_else(|| "surface dimensions overflow".to_owned())?;
@@ -203,15 +246,8 @@ fn create_solid_shm_fd(width: u32, height: u32, argb: u32) -> Result<(OwnedFd, i
     let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
 
     let mut file = File::from(owned);
-    let pixel_bytes = argb.to_ne_bytes();
-    let mut row = Vec::with_capacity((width as usize) * 4);
-    for _ in 0..width {
-        row.extend_from_slice(&pixel_bytes);
-    }
-    for _ in 0..height {
-        file.write_all(&row)
-            .map_err(|e| format!("memfd write failed: {e}"))?;
-    }
+    write_lock_frame(&mut file, width, height, status)
+        .map_err(|e| format!("memfd render write failed: {e}"))?;
     file.flush()
         .map_err(|e| format!("memfd flush failed: {e}"))?;
 
@@ -347,8 +383,12 @@ pub struct WaylandLockBackend {
     outputs: HashMap<OutputId, u32>,
     /// `ext_session_lock_surface_v1` object ID -> surface tracking.
     lock_surfaces: HashMap<u32, LockSurfaceEntry>,
+    /// Live `wl_buffer` IDs awaiting compositor `wl_buffer::release` destruction.
+    live_buffers: HashSet<u32>,
     shift_held: bool,
-    current_argb: u32,
+    caps_lock: bool,
+    ctrl_held: bool,
+    current_status: LockVisualStatus,
 }
 
 impl WaylandLockBackend {
@@ -379,8 +419,11 @@ impl WaylandLockBackend {
             lock_id: None,
             outputs: HashMap::new(),
             lock_surfaces: HashMap::new(),
+            live_buffers: HashSet::new(),
             shift_held: false,
-            current_argb: 0xFF0A_0C10, // deep fail-closed charcoal
+            caps_lock: false,
+            ctrl_held: false,
+            current_status: LockVisualStatus::Locking,
         })
     }
 
@@ -424,13 +467,13 @@ impl WaylandLockBackend {
         }
     }
 
-    fn commit_solid_buffer(&mut self, surface_id: u32, width: u32, height: u32) -> Result<(), String> {
+    fn commit_lock_buffer(&mut self, surface_id: u32, width: u32, height: u32) -> Result<(), String> {
         let shm_id = self
             .shm_id
             .ok_or_else(|| "wl_shm not bound".to_owned())?;
         let w = width.max(1);
         let h = height.max(1);
-        let (fd, size) = create_solid_shm_fd(w, h, self.current_argb)?;
+        let (fd, size) = create_lock_shm_fd(w, h, self.current_status)?;
         let pool_id = self.alloc_id();
         let buf_id = self.alloc_id();
 
@@ -448,6 +491,7 @@ impl WaylandLockBackend {
             stride,
             WL_SHM_FORMAT_ARGB8888,
         ))?;
+        self.live_buffers.insert(buf_id);
         self.send_raw(&wayland_wire::req_shm_pool_destroy(pool_id))?;
         self.send_raw(&wayland_wire::req_surface_attach(surface_id, buf_id, 0, 0))?;
         self.send_raw(&wayland_wire::req_surface_damage_buffer(
@@ -579,6 +623,14 @@ impl WaylandLockBackend {
             return Ok(());
         }
 
+        if self.live_buffers.contains(&msg.object_id) {
+            if msg.opcode == opcodes::BUFFER_EVENT_RELEASE {
+                self.live_buffers.remove(&msg.object_id);
+                let _ = self.send_raw(&wayland_wire::req_buffer_destroy(msg.object_id));
+            }
+            return Ok(());
+        }
+
         if self.lock_surfaces.contains_key(&msg.object_id) {
             if msg.opcode == opcodes::LOCK_SURFACE_EVENT_CONFIGURE {
                 let mut r = PayloadReader::new(&msg.payload);
@@ -599,7 +651,7 @@ impl WaylandLockBackend {
                     msg.object_id,
                     serial,
                 ))?;
-                if let Err(e) = self.commit_solid_buffer(surface_id, width, height) {
+                if let Err(e) = self.commit_lock_buffer(surface_id, width, height) {
                     self.pending_events
                         .push_back(LockEvent::SurfaceFailure(e));
                 }
@@ -614,7 +666,13 @@ impl WaylandLockBackend {
                 let _time = r.read_u32().map_err(|e| e.to_string())?;
                 let keycode = r.read_u32().map_err(|e| e.to_string())?;
                 let state = r.read_u32().map_err(|e| e.to_string())?;
-                match map_evdev_key(keycode, state == 1, self.shift_held) {
+                match map_evdev_key_with_mods(
+                    keycode,
+                    state == 1,
+                    self.shift_held,
+                    self.caps_lock,
+                    self.ctrl_held,
+                ) {
                     EvdevKeyAction::ShiftDown => self.shift_held = true,
                     EvdevKeyAction::ShiftUp => self.shift_held = false,
                     EvdevKeyAction::Char(c) => {
@@ -635,8 +693,12 @@ impl WaylandLockBackend {
                 let mut r = PayloadReader::new(&msg.payload);
                 let _serial = r.read_u32().map_err(|e| e.to_string())?;
                 let depressed = r.read_u32().map_err(|e| e.to_string())?;
-                // XKB Shift mask is bit 0.
+                let _latched = r.read_u32().unwrap_or(0);
+                let locked = r.read_u32().unwrap_or(0);
+                // XKB modifier masks: bit 0 = Shift, bit 1 = CapsLock, bit 2 = Control.
                 self.shift_held = (depressed & 1) != 0;
+                self.caps_lock = (locked & 2) != 0;
+                self.ctrl_held = (depressed & 4) != 0;
             }
         }
 
@@ -708,14 +770,7 @@ impl LockBackend for WaylandLockBackend {
     }
 
     fn render_status(&mut self, status: LockVisualStatus) -> Result<(), String> {
-        self.current_argb = match status {
-            LockVisualStatus::Locking => 0xFF0A_0C10,
-            LockVisualStatus::Locked { input_len: 0 } => 0xFF0C_1117,
-            LockVisualStatus::Locked { .. } => 0xFF10_1A26,
-            LockVisualStatus::Authenticating => 0xFF16_2436,
-            LockVisualStatus::AuthDenied { .. } => 0xFF3A_1014,
-            LockVisualStatus::FailedClosed => 0xFF4A_0808,
-        };
+        self.current_status = status;
         let surfaces: Vec<(u32, u32, u32)> = self
             .lock_surfaces
             .values()
@@ -723,7 +778,7 @@ impl LockBackend for WaylandLockBackend {
             .map(|s| (s.wl_surface_id, s.width, s.height))
             .collect();
         for (surface_id, w, h) in surfaces {
-            self.commit_solid_buffer(surface_id, w, h)?;
+            self.commit_lock_buffer(surface_id, w, h)?;
         }
         Ok(())
     }
@@ -731,6 +786,19 @@ impl LockBackend for WaylandLockBackend {
     fn unlock_and_destroy(&mut self) -> Result<(), String> {
         if let Some(lock_id) = self.lock_id.take() {
             self.send_raw(&wayland_wire::req_lock_unlock_and_destroy(lock_id))?;
+            let entries: Vec<(u32, u32)> = self
+                .lock_surfaces
+                .drain()
+                .map(|(ls_id, entry)| (ls_id, entry.wl_surface_id))
+                .collect();
+            for (ls_id, surf_id) in entries {
+                let _ = self.send_raw(&wayland_wire::req_lock_surface_destroy(ls_id));
+                let _ = self.send_raw(&wayland_wire::req_surface_destroy(surf_id));
+            }
+            let buf_ids: Vec<u32> = self.live_buffers.drain().collect();
+            for buf_id in buf_ids {
+                let _ = self.send_raw(&wayland_wire::req_buffer_destroy(buf_id));
+            }
             self.roundtrip()?;
         }
         Ok(())
@@ -744,5 +812,9 @@ impl LockBackend for WaylandLockBackend {
             let msg = self.pump_one_message()?;
             self.dispatch_message(msg)?;
         }
+    }
+
+    fn on_locked_confirmed(&mut self) {
+        sd_notify_ready();
     }
 }

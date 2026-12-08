@@ -10,14 +10,18 @@ Before=sleep.target suspend.target
 After=graphical-session.target
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=10s
 ExecStart=/usr/bin/nullg-login lock --require-oom-protect
 OOMScoreAdjust=-900
 ManagedOOMPreference=omit
 Restart=on-failure
 RestartSec=1s
 NoNewPrivileges=no
-PrivateTmp=yes
+# NOTE: Do NOT set PrivateTmp=yes in a systemd --user unit: systemd implements
+# PrivateTmp for unprivileged users via CLONE_NEWUSER (1-UID uid_map), which
+# strips setuid-root on /usr/bin/unix_chkpwd and causes EACCES on /etc/shadow.
 
 [Install]
 WantedBy=sleep.target
