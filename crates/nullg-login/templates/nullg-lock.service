@@ -5,7 +5,7 @@
 
 [Unit]
 Description=NullG Fail-Closed Wayland Session Lock (ext_session_lock_v1)
-Documentation=https://github.com/mischa-thisness/nullg-core
+Documentation=https://github.com/mischa-thisness/nullg
 PartOf=graphical-session.target
 Before=sleep.target suspend.target
 After=graphical-session.target

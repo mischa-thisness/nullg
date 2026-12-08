@@ -7,7 +7,9 @@ Formal, dependency-free policy auditors for NullG v3.2 (`CNL-20261207-A518`):
 3. `pacman.conf` repository precedence (`[nullg]` -> `[aurora]` -> `[core]` / `[extra]`),
 4. `aurora-btrfs-v1` root subvolume contract (`root_subvolume=root`),
 5. Frozen v0.1 systemd enabled-unit whitelist (rejecting `sshd`, `tailscaled`, `NetworkManager`, etc.),
-6. `spec-pins.sha256` manifest parser & path-safety validator.
+6. `spec-pins.sha256` manifest parser & path-safety validator,
+7. Upstream `aurora-installer` Schema-5 OS catalog auditor (enforcing `schemaVersion = 5`,
+   non-empty deduplicated `models`, and hard pre-partition blocking of M3 Max `T6031`/`T6034`).
 
 All proofs use standard axioms only (`⊆ {propext, Classical.choice, Quot.sound}`),
 with **0 `sorryAx`** and **0 `Lean.ofReduceBool`**.
@@ -74,6 +76,12 @@ def t6034Needle : List Char := ['t', '6', '0', '3', '4']
 def m3MaxNeedle1 : List Char := ['m', '3', '-', 'm', 'a', 'x']
 def m3MaxNeedle2 : List Char := ['m', '3', ' ', 'm', 'a', 'x']
 def m3MaxNeedle3 : List Char := ['m', '3', 'm', 'a', 'x']
+def j514cNeedle : List Char := ['j', '5', '1', '4', 'c']
+def j516cNeedle : List Char := ['j', '5', '1', '6', 'c']
+def j514mNeedle : List Char := ['j', '5', '1', '4', 'm']
+def j516mNeedle : List Char := ['j', '5', '1', '6', 'm']
+def j514dNeedle : List Char := ['j', '5', '1', '4', 'd']
+def j516dNeedle : List Char := ['j', '5', '1', '6', 'd']
 
 /-- Explicit hard-blocked M3 Max identifiers (never permitted in v0.1). -/
 def isHardBlockedSocChars (norm : List Char) : Bool :=
@@ -82,20 +90,35 @@ def isHardBlockedSocChars (norm : List Char) : Bool :=
   containsChars norm m3MaxNeedle1 ||
   containsChars norm m3MaxNeedle2 ||
   containsChars norm m3MaxNeedle3 ||
-  norm == "j514c".toList ||
-  norm == "j516c".toList ||
-  norm == "j514d".toList ||
-  norm == "j516d".toList
+  containsChars norm j514cNeedle ||
+  containsChars norm j516cNeedle ||
+  containsChars norm j514mNeedle ||
+  containsChars norm j516mNeedle ||
+  containsChars norm j514dNeedle ||
+  containsChars norm j516dNeedle
 
 /-- Explicit v0.1 qualified Apple Silicon SoC / board allowlist (never includes M3 Max). -/
 def allowedSocList : List (List Char) :=
-  [ "t6030", "apple,t6030", "j516s", "apple,j516s", "j514s", "apple,j514s",
+  [ -- M3 Pro (T6030 — Primary physical bring-up j516s Gates 0A-0C PASS)
+    "t6030", "apple,t6030", "j516s", "apple,j516s", "j514s", "apple,j514s",
     "mac15,7", "m3-pro",
+    -- M3 (T8122 — Borealis Vulkan 1.4 + AGX3 GL qualified on fw 27.2)
+    "t8122", "apple,t8122",
+    "apple,j433", "apple,j434", "apple,j504", "apple,j613", "apple,j615",
+    -- M1 (T8103)
     "t8103", "apple,t8103",
+    "apple,j274", "apple,j293", "apple,j313", "apple,j456", "apple,j457",
+    -- M1 Pro / M1 Max / M1 Ultra (T6000 / T6001 / T6002)
     "t6000", "apple,t6000", "t6001", "apple,t6001", "t6002", "apple,t6002",
+    "apple,j314s", "apple,j314c", "apple,j316s", "apple,j316c",
+    "apple,j375c", "apple,j375d",
+    -- M2 (T8112)
     "t8112", "apple,t8112",
+    "apple,j413", "apple,j415", "apple,j473", "apple,j493",
+    -- M2 Pro / M2 Max / M2 Ultra (T6020 / T6021 / T6022)
     "t6020", "apple,t6020", "t6021", "apple,t6021", "t6022", "apple,t6022",
-    "t8122", "apple,t8122"
+    "apple,j474s", "apple,j414s", "apple,j414c", "apple,j416s", "apple,j416c",
+    "apple,j475c", "apple,j475d", "apple,j180d"
   ].map String.toList
 
 def checkSocChars (cs : List Char) : Bool :=
@@ -310,6 +333,139 @@ def parseSpecPins (content : String) : Except String (List (String × String)) :
     throw "spec-pins manifest contains zero pinned entries"
   return entries
 
+/-! ## 7. Upstream `aurora-installer` Schema-5 OS Catalog Auditor -/
+
+def takeQuotedContent : List Char → Option (List Char × List Char)
+  | [] => none
+  | '"' :: rest => some ([], rest)
+  | '\\' :: c :: rest =>
+    match takeQuotedContent rest with
+    | some (acc, tail) => some (c :: acc, tail)
+    | none => none
+  | c :: rest =>
+    match takeQuotedContent rest with
+    | some (acc, tail) => some (c :: acc, tail)
+    | none => none
+
+def dropPrefixChars : List Char → List Char → Option (List Char)
+  | [], cs => some cs
+  | _ :: _, [] => none
+  | p :: ps, c :: cs => if p == c then dropPrefixChars ps cs else none
+
+def findQuotedKeyTail (quotedKey : List Char) : List Char → Option (List Char)
+  | [] => none
+  | cs@(_ :: tail) =>
+    match dropPrefixChars quotedKey cs with
+    | some rest => some rest
+    | none => findQuotedKeyTail quotedKey tail
+
+/-- Extract the JSON string value immediately following a `"<key>"` field on a line. -/
+def extractJsonStringField (line : List Char) (key : List Char) : Option (List Char) :=
+  match findQuotedKeyTail ('"' :: key ++ ['"']) line with
+  | none => none
+  | some afterKey =>
+    match dropLeadingSpace afterKey with
+    | ':' :: rest =>
+      match dropLeadingSpace rest with
+      | '"' :: valRest =>
+        match takeQuotedContent valRest with
+        | some (val, _) => some val
+        | none => none
+      | _ => none
+    | _ => none
+
+def isAsciiDigit (c : Char) : Bool :=
+  '0' ≤ c ∧ c ≤ '9'
+
+def takeDigits : List Char → List Char
+  | [] => []
+  | c :: rest => if isAsciiDigit c then c :: takeDigits rest else []
+
+/-- Extract the JSON non-negative integer value (as digit chars) following `"<key>"`. -/
+def extractJsonNatField (line : List Char) (key : List Char) : Option (List Char) :=
+  match findQuotedKeyTail ('"' :: key ++ ['"']) line with
+  | none => none
+  | some afterKey =>
+    match dropLeadingSpace afterKey with
+    | ':' :: rest =>
+      let digits := takeDigits (dropLeadingSpace rest)
+      if digits.isEmpty then none else some digits
+    | _ => none
+
+/-- Parsed Schema-5 catalog model record `(deviceIdentifier, status)`. -/
+structure CatalogModelEntry where
+  deviceIdentifier : List Char
+  status : List Char
+  deriving BEq, Repr
+
+/-- Extract `"schemaVersion"` digit tokens across all lines. -/
+def extractSchemaVersions (content : List Char) : List (List Char) :=
+  (splitLinesChars content).filterMap (fun l => extractJsonNatField l "schemaVersion".toList)
+
+/-- Scan line-oriented Schema-5 catalog JSON for `"deviceIdentifier"` and `"status"` pairs.
+    Each `"deviceIdentifier"` starts a new model record; its paired `"status"` is attached
+    to the active pending record before the next `"deviceIdentifier"` or closing brace. -/
+def parseSchema5ModelsAux (curId : Option (List Char)) (curStatus : Option (List Char))
+    (acc : List CatalogModelEntry) : List (List Char) → List CatalogModelEntry
+  | [] =>
+    match curId with
+    | some dev =>
+      (acc ++ [{ deviceIdentifier := dev, status := curStatus.getD [] }])
+    | none => acc
+  | line :: rest =>
+    match extractJsonStringField line "deviceIdentifier".toList with
+    | some dev =>
+      let acc' := match curId with
+        | some prevDev => acc ++ [{ deviceIdentifier := prevDev, status := curStatus.getD [] }]
+        | none => acc
+      let stOnSameLine := extractJsonStringField line "status".toList
+      parseSchema5ModelsAux (some dev) stOnSameLine acc' rest
+    | none =>
+      match curId, extractJsonStringField line "status".toList with
+      | some dev, some st =>
+        let acc' := acc ++ [{ deviceIdentifier := dev, status := st }]
+        parseSchema5ModelsAux none none acc' rest
+      | _, _ =>
+        parseSchema5ModelsAux curId curStatus acc rest
+
+def parseSchema5Models (content : List Char) : List CatalogModelEntry :=
+  parseSchema5ModelsAux none none [] (splitLinesChars content)
+
+/-- A single Schema-5 model entry is safe iff:
+    - `status == "enabled"` implies `checkSocChars deviceIdentifier = true` (explicitly
+      allowlisted AND never M3 Max `T6031`/`T6034`/`j514c`/`j516c`/`j514m`/`j516m`), OR
+    - `status == "disabled"` (explicitly refused pre-partition by `aurora-installer`).
+    Any other/missing status fails closed. -/
+def catalogModelSafe (m : CatalogModelEntry) : Bool :=
+  let st := toLowerChars (trimChars m.status)
+  if st == "enabled".toList then
+    checkSocChars m.deviceIdentifier
+  else if st == "disabled".toList then
+    true
+  else
+    false
+
+/-- Returns `true` iff the parsed Schema-5 model list is non-empty, has at least one
+    enabled qualified model, has zero duplicate device identifiers, and every model
+    satisfies `catalogModelSafe`. -/
+def checkSchema5Models (models : List CatalogModelEntry) : Bool :=
+  let ids := models.map (fun m => toLowerChars (trimChars m.deviceIdentifier))
+  let hasEnabled := models.any (fun m => toLowerChars (trimChars m.status) == "enabled".toList)
+  !models.isEmpty && hasEnabled && !hasDuplicatesChars ids && models.all catalogModelSafe
+
+def checkSchema5CatalogChars (content : List Char) : Bool :=
+  let versions := extractSchemaVersions content
+  let versionOk := !versions.isEmpty && versions.all (fun v => v == ['5'])
+  versionOk && checkSchema5Models (parseSchema5Models content)
+
+def checkSchema5CatalogContent (content : String) : Bool :=
+  checkSchema5CatalogChars content.toList
+
+def disallowedCatalogModels (content : String) : List String :=
+  let models := parseSchema5Models content.toList
+  (models.filter (fun m => !catalogModelSafe m)).map (fun m =>
+    s!"{String.ofList m.deviceIdentifier} (status={String.ofList m.status})")
+
 /-! ## Formal Audit Soundness Theorems (0 `sorryAx`, 0 `Lean.ofReduceBool`) -/
 
 /-- Universally quantified soundness: ANY SoC token containing `t6031` (case-insensitive)
@@ -338,6 +494,70 @@ theorem soc_blocks_t6034 :
     checkSocChars "T6034".toList = false ∧
     checkSocChars "t6034".toList = false ∧
     checkSocChars "apple,t6034".toList = false := by
+  decide
+
+theorem soc_blocks_m3_max_boards :
+    checkSocChars "apple,j514c".toList = false ∧
+    checkSocChars "apple,j516c".toList = false ∧
+    checkSocChars "apple,j514m".toList = false ∧
+    checkSocChars "apple,j516m".toList = false ∧
+    checkSocChars "j516c".toList = false ∧
+    checkSocChars "j516m".toList = false := by
+  decide
+
+/-- Universally quantified soundness: ANY Schema-5 catalog model list containing an
+    enabled model that fails `checkSocChars` (including every M3 Max `T6031`/`T6034`
+    board) is unconditionally rejected by `checkSchema5Models`. -/
+theorem catalog_rejects_any_enabled_disallowed_model (models : List CatalogModelEntry)
+    (m : CatalogModelEntry)
+    (hmem : m ∈ models)
+    (henabled : toLowerChars (trimChars m.status) = "enabled".toList)
+    (hbad : checkSocChars m.deviceIdentifier = false) :
+    checkSchema5Models models = false := by
+  unfold checkSchema5Models
+  have hunsafe : catalogModelSafe m = false := by
+    unfold catalogModelSafe
+    simp [henabled, hbad]
+  cases hall : models.all catalogModelSafe
+  · simp
+  · have htrue := List.all_eq_true.mp hall m hmem
+    rw [hunsafe] at htrue
+    cases htrue
+
+/-- Universally quantified soundness: any catalog whose `"schemaVersion"` is not `5`
+    (or missing) is unconditionally rejected. -/
+theorem catalog_rejects_non_schema5 (content : List Char)
+    (hbad : ((!((extractSchemaVersions content).isEmpty)) &&
+      (extractSchemaVersions content).all (fun v => v == ['5'])) = false) :
+    checkSchema5CatalogChars content = false := by
+  unfold checkSchema5CatalogChars
+  simp [hbad]
+
+theorem catalog_models_accept_j516s_and_disabled_m3_max :
+    checkSchema5Models
+      [ { deviceIdentifier := "apple,j516s".toList, status := "enabled".toList },
+        { deviceIdentifier := "apple,j516c".toList, status := "disabled".toList },
+        { deviceIdentifier := "apple,j516m".toList, status := "disabled".toList } ] = true := by
+  decide
+
+theorem catalog_models_reject_m3_max_enabled :
+    checkSchema5Models
+      [ { deviceIdentifier := "apple,j516c".toList, status := "enabled".toList } ] = false ∧
+    checkSchema5Models
+      [ { deviceIdentifier := "apple,j516m".toList, status := "enabled".toList } ] = false ∧
+    checkSchema5Models
+      [ { deviceIdentifier := "apple,j514c".toList, status := "enabled".toList } ] = false ∧
+    checkSchema5Models
+      [ { deviceIdentifier := "apple,j514m".toList, status := "enabled".toList } ] = false ∧
+    checkSchema5Models
+      [ { deviceIdentifier := "apple,j516s".toList, status := "enabled".toList },
+        { deviceIdentifier := "apple,j516s".toList, status := "enabled".toList } ] = false := by
+  decide
+
+theorem catalog_parser_extracts_schema5_and_rejects_schema4 :
+    extractSchemaVersions "\"schemaVersion\": 5".toList = [['5']] ∧
+    extractSchemaVersions "\"schemaVersion\": 4".toList = [['4']] ∧
+    checkSchema5CatalogChars "\"schemaVersion\": 4\n\"deviceIdentifier\": \"apple,j516s\"\n\"status\": \"enabled\"".toList = false := by
   decide
 
 theorem soc_allows_j516s :

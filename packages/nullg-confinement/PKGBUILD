@@ -1,0 +1,52 @@
+# Maintainer: Mischa <360525990+mischa-thisness@users.noreply.github.com>
+# NullG v3.2 — Kernel Landlock + bwrap Agent-Subshell Confinement Wrapper
+
+pkgname=nullg-confinement
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='NullG two-stage kernel Landlock + bubblewrap agent-subshell confinement wrapper'
+arch=('aarch64')
+url='https://github.com/mischa-thisness/nullg'
+license=('MIT')
+depends=('glibc' 'bubblewrap')
+makedepends=()
+options=('!debug' '!strip')
+source=()
+sha256sums=()
+
+_nullg_root() {
+  printf '%s' "${NULLG_SOURCE_ROOT:-$(cd "$startdir/../.." && pwd)}"
+}
+
+build() {
+  if [[ -n "${NULLG_PREBUILT_DIR:-}" ]]; then
+    [[ -x "${NULLG_PREBUILT_DIR}/nullg-confinement" ]] || {
+      echo "missing prebuilt binary: ${NULLG_PREBUILT_DIR}/nullg-confinement" >&2
+      return 1
+    }
+    return 0
+  fi
+  local root
+  root="$(_nullg_root)"
+  cd "$root"
+  export CARGO_TARGET_DIR="${srcdir}/target"
+  cargo build --release --locked -p nullg-confinement
+}
+
+package() {
+  local root bin
+  root="$(_nullg_root)"
+  if [[ -n "${NULLG_PREBUILT_DIR:-}" ]]; then
+    bin="${NULLG_PREBUILT_DIR}/nullg-confinement"
+  else
+    bin="${srcdir}/target/release/nullg-confinement"
+  fi
+
+  install -Dm0755 "$bin" "$pkgdir/usr/bin/nullg-confinement"
+  ln -s nullg-confinement "$pkgdir/usr/bin/nullg-agent-shell"
+  install -Dm0755 "$root/gates/gate-0b/nullg-gate0b-probe.sh" \
+    "$pkgdir/usr/bin/nullg-gate0b-probe.sh"
+  install -Dm0644 "$root/overlay/usr/share/nullg/antigravity-terminal-profile.json" \
+    "$pkgdir/usr/share/nullg/antigravity-terminal-profile.json"
+  install -Dm0644 "$root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

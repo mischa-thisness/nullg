@@ -1,0 +1,115 @@
+name: NullG CI — Verification, Policy Audits & Negative Controls
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nullg-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust-workspace:
+    name: Stable Rust Workspace Tests & Clippy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Run workspace unit & negative-control tests
+        run: cargo test --workspace
+      - name: Run clippy with -D warnings (preserving Charon-extracted match style in boot-policy-core)
+        run: |
+          cargo clippy --no-deps --all-targets -p net-policy-core -p nullg-bootctl -p nullg-login -p nullg-opbroker -p nullg-confinement -- -D warnings
+          cargo clippy --no-deps --all-targets -p boot-policy-core -- -D warnings -A clippy::question_mark -A clippy::needless_bool -A clippy::redundant_pattern_matching
+
+  lean-proofs-and-verify:
+    name: Lean 4 Proofs, leanchecker Replay & nullg-verify Audits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install elan (pinned lean/lean-toolchain)
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Cache Lean .lake packages and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: lean/.lake
+          key: nullg-lean-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}
+      - name: Build Lean 4 proofs & nullg-verify
+        working-directory: lean
+        run: lake build
+      - name: Run independent leanchecker replay & exhaustive axiom gate (0 sorryAx)
+        run: python3 scripts/negative_controls/check_axioms_and_leanchecker.py --skip-build
+      - name: Run nullg-verify self-test & audit overlay/, catalogs/, and spec-pins.sha256
+        working-directory: lean
+        run: |
+          lake exe nullg-verify --self-test
+          lake exe nullg-verify --check-soc T6030
+          ! lake exe nullg-verify --check-soc T6031
+          ! lake exe nullg-verify --check-soc T6034
+          ! lake exe nullg-verify --check-soc apple,j516c
+          ! lake exe nullg-verify --check-soc apple,j516m
+          lake exe nullg-verify --check-pacman ../overlay/etc/pacman.conf
+          lake exe nullg-verify --check-sudoers ../overlay/etc/sudoers.d/10-nullg-sudoers
+          lake exe nullg-verify --check-sudoers ../gates/gate-0b/templates/10-nullg-sudoers.conf
+          lake exe nullg-verify --check-btrfs-layout ../overlay/etc/aurora/image-layout
+          lake exe nullg-verify --check-systemd-units ../overlay/etc/nullg/systemd-units.list
+          lake exe nullg-verify --check-catalog ../catalogs/nullg-v0.1.schema5.json
+          lake exe nullg-verify --check-spec-pins ../spec-pins.sha256 --root ..
+      - name: Cross-check spec-pins.sha256 via Python verifier
+        run: python3 scripts/negative_controls/spec_pins.py --verify
+
+  linux-nft-negative-controls:
+    name: Linux nftables Syntax & Live Dual-Netns Packet Drops
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install nftables & iproute2
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables iproute2
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Verify overlay/etc/nftables.conf matches canonical net-policy-core output
+        run: |
+          cargo run -q -p net-policy-core --example render_nft -- v0 --flush > /tmp/rendered-v0.nft
+          diff -u overlay/etc/nftables.conf /tmp/rendered-v0.nft
+          unshare -Urn nft -c -f overlay/etc/nftables.conf
+      - name: Run full net-policy-core negative controls (compiler + nft -c -f + dual-netns drops)
+        run: bash scripts/negative_controls/run_nft_negative_controls.sh
+
+  distro-policy-and-hygiene:
+    name: Schema-5 Catalog, Pinned Fetchers & Repo Hygiene Audit
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate Schema-5 catalog against sources.lock.json & M3 Max blocklist
+        run: python3 catalogs/build_schema5_catalog.py --check
+      - name: Audit pinned fetcher PKGBUILDs (zero SKIP, zero floating URLs)
+        run: python3 scripts/promote_fetcher.py --audit
+      - name: Run repository hygiene & static policy scanner
+        run: python3 scripts/audit_repo_hygiene.py
+      - name: Syntax-check PKGBUILDs & shell scripts
+        run: |
+          for f in packages/*/PKGBUILD overlay/usr/bin/nullg-apply-firewall scripts/burnin_snapshot.sh; do
+            bash -n "$f"
+          done

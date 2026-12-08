@@ -1,0 +1,62 @@
+# Maintainer: Mischa <360525990+mischa-thisness@users.noreply.github.com>
+# NullG v3.2 — Dedicated `_opbroker` 1Password Secret Broker Daemon
+
+pkgname=nullg-opbroker
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='NullG isolated _opbroker Unix socket 1Password secret broker (LoadCredential, SO_PEERCRED, allowlist)'
+arch=('aarch64')
+url='https://github.com/mischa-thisness/nullg'
+license=('MIT')
+depends=('glibc' 'systemd')
+optdepends=('1password-cli-bin: headless 1Password CLI backend')
+backup=('etc/nullg-opbroker/allowlist.toml')
+install=nullg-opbroker.install
+options=('!debug' '!strip')
+source=()
+sha256sums=()
+
+_nullg_root() {
+  printf '%s' "${NULLG_SOURCE_ROOT:-$(cd "$startdir/../.." && pwd)}"
+}
+
+build() {
+  if [[ -n "${NULLG_PREBUILT_DIR:-}" ]]; then
+    [[ -x "${NULLG_PREBUILT_DIR}/nullg-opbroker" ]] || {
+      echo "missing prebuilt binary: ${NULLG_PREBUILT_DIR}/nullg-opbroker" >&2
+      return 1
+    }
+    return 0
+  fi
+  local root
+  root="$(_nullg_root)"
+  cd "$root"
+  export CARGO_TARGET_DIR="${srcdir}/target"
+  cargo build --release --locked -p nullg-opbroker
+}
+
+package() {
+  local root bin
+  root="$(_nullg_root)"
+  if [[ -n "${NULLG_PREBUILT_DIR:-}" ]]; then
+    bin="${NULLG_PREBUILT_DIR}/nullg-opbroker"
+  else
+    bin="${srcdir}/target/release/nullg-opbroker"
+  fi
+
+  install -Dm0755 "$bin" "$pkgdir/usr/lib/nullg/nullg-opbroker"
+  install -Dm0644 "$root/overlay/usr/lib/systemd/system/nullg-opbroker.socket" \
+    "$pkgdir/usr/lib/systemd/system/nullg-opbroker.socket"
+  install -Dm0644 "$root/overlay/usr/lib/systemd/system/nullg-opbroker.service" \
+    "$pkgdir/usr/lib/systemd/system/nullg-opbroker.service"
+  install -Dm0644 "$root/overlay/usr/lib/sysusers.d/nullg-opbroker.conf" \
+    "$pkgdir/usr/lib/sysusers.d/nullg-opbroker.conf"
+  install -Dm0644 "$root/overlay/usr/lib/tmpfiles.d/nullg-opbroker.conf" \
+    "$pkgdir/usr/lib/tmpfiles.d/nullg-opbroker.conf"
+  install -d -m0700 "$pkgdir/etc/nullg-opbroker"
+  install -Dm0644 "$root/overlay/etc/nullg-opbroker/allowlist.toml" \
+    "$pkgdir/etc/nullg-opbroker/allowlist.toml"
+  install -Dm0644 "$root/crates/nullg-opbroker/templates/allowlist.toml.example" \
+    "$pkgdir/usr/share/nullg/opbroker/allowlist.toml.example"
+  install -Dm0644 "$root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

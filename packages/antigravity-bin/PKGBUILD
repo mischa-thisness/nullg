@@ -1,0 +1,78 @@
+# Maintainer: Mischa <360525990+mischa-thisness@users.noreply.github.com>
+# NullG v3.2 — Pinned-Checksum Antigravity Desktop Fetcher (`aarch64`, native 16K)
+#
+# Governance (CNL-20261207-A518):
+# - ZERO blind cron auto-signing of floating upstream URLs.
+# - Updates require human review & promotion via `scripts/promote_fetcher.py`.
+# - Runs natively on 16K pages (NEVER wrap in `userpages 4k`).
+# - Preserves `chrome-sandbox` 4755 root:root (NEVER pass `--no-sandbox`).
+
+pkgname=antigravity-bin
+pkgver=2.38.0
+_build=4725664708952064
+pkgrel=1
+pkgdesc='Google Antigravity desktop IDE for Linux aarch64 (native 16K Wayland Ozone, pinned checksum)'
+arch=('aarch64')
+url='https://antigravity.google/'
+license=('custom:Google-Antigravity')
+depends=(
+  'alsa-lib'
+  'at-spi2-core'
+  'cairo'
+  'dbus'
+  'expat'
+  'glib2'
+  'gtk3'
+  'libcups'
+  'libdrm'
+  'libsecret'
+  'libxkbcommon'
+  'mesa-aurora'
+  'nspr'
+  'nss'
+  'oo7'
+  'pango'
+  'xdg-desktop-portal'
+)
+provides=('antigravity')
+conflicts=('antigravity')
+options=('!strip')
+source=(
+  "Antigravity-${pkgver}-${_build}-aarch64.tar.gz::https://storage.googleapis.com/antigravity-public/antigravity-hub/${pkgver}-${_build}/linux-arm/Antigravity.tar.gz"
+)
+# Pinned SHA-256 + BLAKE2b-512 verified against sources.lock.json (never SKIP)
+sha256sums=('d6e194b8dd237903f44f5721219359d5ab5ef5576779c6dd903869aa7d9ba9f6')
+b2sums=('0ee2fea4c899f018121db121120dfdb8f8fc8224553b016fc7eac177c48b703f27eb23a9055e62e7ce2aa21565608eed81f5b19017e9a080b3c60a2ef2fcc2a8')
+
+package() {
+  local unpacked
+  unpacked="$(find "$srcdir" -maxdepth 1 -mindepth 1 -type d -name 'Antigravity*' | head -n 1)"
+  if [[ -z "$unpacked" || ! -x "$unpacked/antigravity" ]]; then
+    echo "antigravity-bin: expected extracted Antigravity directory under $srcdir" >&2
+    return 1
+  fi
+
+  install -d "$pkgdir/opt/Antigravity" "$pkgdir/usr/bin" "$pkgdir/usr/share/applications"
+  cp -a "$unpacked/." "$pkgdir/opt/Antigravity/"
+
+  if [[ -f "$pkgdir/opt/Antigravity/chrome-sandbox" ]]; then
+    chmod 4755 "$pkgdir/opt/Antigravity/chrome-sandbox"
+  fi
+
+  ln -s /opt/Antigravity/antigravity "$pkgdir/usr/bin/antigravity"
+
+  cat > "$pkgdir/usr/share/applications/antigravity.desktop" <<'EOF'
+[Desktop Entry]
+Name=Antigravity
+Comment=Experience liftoff
+GenericName=Agentic Platform
+Exec=/opt/Antigravity/antigravity --ozone-platform=wayland --enable-features=UseOzonePlatform,WaylandWindowDecorations --password-store=gnome-libsecret %U
+Icon=/opt/Antigravity/resources/app/resources/linux/code.png
+Type=Application
+StartupNotify=false
+StartupWMClass=Antigravity
+Categories=Development;Utility;
+MimeType=x-scheme-handler/antigravity;
+EOF
+  chmod 0644 "$pkgdir/usr/share/applications/antigravity.desktop"
+}

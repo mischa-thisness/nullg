@@ -1,0 +1,72 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# NullG v3.2 Gate 0C — mkinitcpio install hook: btrfs-overlayfs
+# Install to: /usr/lib/initcpio/install/btrfs-overlayfs
+#
+# Upstream alarm-aurora (90-aurora.conf) uses the 'systemd' initramfs hook
+# and linux-aurora builds CONFIG_OVERLAY_FS=m (loadable module).
+#
+# This install hook:
+#   1. Unconditionally adds 'overlay' and 'btrfs' kernel modules so autodetect
+#      never strips overlay.ko on normal RW boots.
+#   2. Detects whether 'systemd' is active in HOOKS:
+#        - systemd initrd (Aurora default): installs nullg-btrfs-overlayfs and
+#          nullg-btrfs-overlayfs.service into initrd-root-fs.target.wants.
+#        - busybox udev initrd (legacy fallback): calls add_runscript for
+#          /usr/lib/initcpio/hooks/btrfs-overlayfs.
+
+build() {
+  # Mandatory: linux-aurora ships CONFIG_OVERLAY_FS=m (not built-in =y).
+  add_module overlay
+  add_module btrfs
+
+  local bin
+  for bin in bash btrfs findmnt mount umount modprobe awk sed grep mkdir rmdir mv cat rm tr tail; do
+    if command -v "$bin" >/dev/null 2>&1; then
+      add_binary "$(command -v "$bin")"
+    fi
+  done
+
+  # Detect systemd vs busybox initrd using mkinitcpio's HOOKS array.
+  local use_systemd=0
+  local h
+  for h in "${HOOKS[@]:-}"; do
+    if [[ "$h" == "systemd" ]]; then
+      use_systemd=1
+      break
+    fi
+  done
+
+  if (( use_systemd )); then
+    local helper="${NULLG_OVERLAYFS_HELPER:-/usr/lib/nullg/initrd/nullg-btrfs-overlayfs}"
+    local unit="${NULLG_OVERLAYFS_UNIT:-/usr/lib/nullg/initrd/nullg-btrfs-overlayfs.service}"
+
+    if [[ ! -x "$helper" ]]; then
+      error "btrfs-overlayfs: missing executable helper: %s" "$helper"
+      return 1
+    fi
+    if [[ ! -f "$unit" ]]; then
+      error "btrfs-overlayfs: missing systemd initrd unit: %s" "$unit"
+      return 1
+    fi
+
+    add_file "$helper" /usr/lib/nullg/initrd/nullg-btrfs-overlayfs 0755
+    add_file "$unit" /usr/lib/systemd/system/nullg-btrfs-overlayfs.service 0644
+    add_symlink \
+      /usr/lib/systemd/system/initrd-root-fs.target.wants/nullg-btrfs-overlayfs.service \
+      ../nullg-btrfs-overlayfs.service
+  else
+    # Legacy busybox udev initrd fallback only (unused under Aurora's 90-aurora.conf).
+    add_runscript
+  fi
+}
+
+help() {
+  cat <<'HELPEOF'
+Mounts a writable tmpfs OverlayFS over /sysroot inside the initramfs ONLY when
+the booted Btrfs root subvolume is read-only (e.g., a Snapper rollback snapshot),
+preserving aurora-btrfs-v1 (rootflags=subvol=root) untouched on normal RW boots.
+Supports Aurora's systemd initramfs hook natively and falls back to busybox
+run_latehook if systemd is absent from HOOKS.
+HELPEOF
+}

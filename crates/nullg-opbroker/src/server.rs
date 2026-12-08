@@ -15,7 +15,9 @@ mod linux_impl {
 
     use crate::broker::{read_bounded_request_line, BrokerResponse, BrokerService};
     use crate::cli::ListenMode;
-    use crate::linux_sys::{peer_credentials, set_cloexec, take_systemd_unix_listener};
+    use crate::linux_sys::{
+        peer_credentials, set_cloexec, take_systemd_unix_listener, wait_readable,
+    };
     use crate::op_runner::SecretFetcher;
     use crate::peer::{inspect_linux_peer, DenyReason};
     use crate::ratelimit::Clock;
@@ -83,7 +85,7 @@ mod linux_impl {
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(15));
+                    let _ = wait_readable(listener.as_raw_fd(), 250);
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e),

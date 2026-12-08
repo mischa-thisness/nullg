@@ -29,6 +29,13 @@ FIXED_FILES = [
     "crates/net-policy-core/src/lib.rs",
     "lean/lean-toolchain",
     "lean/lakefile.toml",
+    "catalogs/supported-models.json",
+    "catalogs/nullg-v0.1.schema5.json",
+    "overlay/etc/pacman.conf",
+    "overlay/etc/nftables.conf",
+    "overlay/etc/sudoers.d/10-nullg-sudoers",
+    "overlay/etc/aurora/image-layout",
+    "overlay/etc/nullg/systemd-units.list",
 ]
 
 GLOB_PATTERNS = [

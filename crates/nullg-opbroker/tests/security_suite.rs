@@ -23,8 +23,8 @@ use nullg_opbroker::policy::{
 };
 use nullg_opbroker::ratelimit::{Clock, PerUidRateLimiter, RateLimitConfig};
 use nullg_opbroker::secret::{
-    check_no_ambient_op_env_iter, load_token_from_file, validate_token_file_mode, SecretBytes,
-    SecretLoadError, SecretString,
+    check_no_ambient_op_env_iter, load_token_from_file, validate_token_file_mode,
+    validate_token_file_mode_for_context, SecretBytes, SecretLoadError, SecretString,
 };
 
 const SERVICE_TOKEN_SENTINEL: &str = "ops_NULLG_TEST_SERVICE_TOKEN_987654321_NEVER_LOG";
@@ -446,16 +446,29 @@ fn token_permissions_ambient_env_and_redaction() {
         Err(SecretLoadError::AmbientOpEnvPresent(_))
     ));
 
-    // Token file mode validation: strictly 0600 or 0400.
+    // Token file mode validation: strictly 0600 or 0400 standalone.
     assert!(validate_token_file_mode(0o100600).is_ok());
     assert!(validate_token_file_mode(0o100400).is_ok());
-    for bad_mode in [0o100644, 0o100640, 0o100660, 0o100700, 0o100777, 0o104600] {
+    for bad_mode in [0o100644, 0o100640, 0o100660, 0o100440, 0o100700, 0o100777, 0o104600] {
         assert!(
             matches!(
                 validate_token_file_mode(bad_mode),
                 Err(SecretLoadError::InsecurePermissions { .. })
             ),
             "mode 0o{bad_mode:o} should be rejected"
+        );
+    }
+
+    // Systemd LoadCredential context permits root-owned read-only 0440/0400 inside private
+    // CREDENTIALS_DIRECTORY, while rejecting non-root 0440, writable 0640/0460, world 0444, or setuid.
+    assert!(validate_token_file_mode_for_context(0o100440, true, 0).is_ok());
+    assert!(validate_token_file_mode_for_context(0o100400, true, 0).is_ok());
+    assert!(validate_token_file_mode_for_context(0o100440, true, 1000).is_err());
+    assert!(validate_token_file_mode_for_context(0o100440, false, 0).is_err());
+    for bad_cred_mode in [0o100640, 0o100460, 0o100444, 0o100540, 0o104440] {
+        assert!(
+            validate_token_file_mode_for_context(bad_cred_mode, true, 0).is_err(),
+            "systemd credential mode 0o{bad_cred_mode:o} should be rejected"
         );
     }
 

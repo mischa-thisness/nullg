@@ -1,0 +1,71 @@
+# NullG v3.2 _opbroker Hardened Systemd Service Unit
+# Install path: /usr/lib/systemd/system/nullg-opbroker.service
+#
+# Pre-requisites (provisioned via sysusers.d / tmpfiles.d):
+#   - System user/group: _opbroker (dedicated; NOT in wheel)
+#   - Caller group: nullg-opbroker (unconfined desktop helpers only)
+#   - Token file: /etc/nullg-opbroker/service-token (mode 0600, _opbroker:_opbroker)
+#   - Allowlist:  /etc/nullg-opbroker/allowlist.toml (mode 0644, root:root)
+
+[Unit]
+Description=NullG 1Password Secret Broker Daemon (_opbroker)
+Documentation=https://github.com/mischa-thisness/nullg/blob/main/docs/gates/GATE_0B_CONFINEMENT.md
+Requires=nullg-opbroker.socket
+After=network-online.target nullg-opbroker.socket
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=_opbroker
+Group=_opbroker
+# /run/nullg-opbroker (0750 _opbroker:nullg-opbroker) is managed by tmpfiles.d and
+# nullg-opbroker.socket so systemd never chowns it to _opbroker:_opbroker on activation.
+
+# Load 0600 token exclusively through systemd's private credential mount
+# ($CREDENTIALS_DIRECTORY/op_token) — NEVER via ambient environment variables.
+LoadCredential=op_token:/etc/nullg-opbroker/service-token
+
+ExecStart=/usr/lib/nullg/nullg-opbroker \
+  --socket-activation \
+  --token-file=${CREDENTIALS_DIRECTORY}/op_token \
+  --allowlist=/etc/nullg-opbroker/allowlist.toml
+
+Restart=on-failure
+RestartSec=2s
+UMask=0077
+
+# Strict systemd sandbox hardening:
+# ProtectProc=default + ProcSubset=pid + CAP_SYS_PTRACE (with ptrace(2) syscall
+# blocked below via SystemCallFilter=~@debug) permits _opbroker to readlink
+# UID 1000 callers' /proc/<pid>/{exe,ns/pid,ns/user} under yama ptrace_scope=1
+# without permitting ptrace(2) or cross-process memory inspection.
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SYS_PTRACE
+AmbientCapabilities=CAP_SYS_PTRACE
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateUsers=no
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=default
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @reboot @swap @module @raw-io @debug
+ReadOnlyPaths=/etc/nullg-opbroker/allowlist.toml
+InaccessiblePaths=/boot /boot/efi /.snapshots /home /root /etc/sudoers.d
+
+[Install]
+Also=nullg-opbroker.socket

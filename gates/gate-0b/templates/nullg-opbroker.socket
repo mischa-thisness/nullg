@@ -12,8 +12,6 @@ Documentation=https://github.com/mischa-thisness/nullg/blob/main/docs/gates/GATE
 
 [Socket]
 ListenStream=/run/nullg-opbroker/broker.sock
-RuntimeDirectory=nullg-opbroker
-RuntimeDirectoryMode=0750
 SocketUser=_opbroker
 SocketGroup=nullg-opbroker
 SocketMode=0660

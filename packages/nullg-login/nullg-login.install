@@ -1,0 +1,13 @@
+post_install() {
+  cat <<'EOF'
+==> nullg-login installed:
+    - greetd drop-in installed at /usr/lib/systemd/system/greetd.service.d/10-nullg.conf
+      (OOMScoreAdjust=-900, ManagedOOMPreference=omit, WantedBy=graphical.target)
+    - Templates installed at /usr/share/nullg/login/{greetd-config.toml,pam.d-greetd}
+    - Verify /etc/pam.d/greetd loads pam_oo7.so so oo7-daemon unlocks at password login.
+EOF
+}
+
+post_upgrade() {
+  post_install
+}

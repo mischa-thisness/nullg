@@ -1,8 +1,8 @@
 {
-  "schema_version": 1,
-  "locked_at_utc": "2026-12-07T00:00:00Z",
+  "schema_version": 2,
+  "locked_at_utc": "2026-12-07T23:55:00Z",
   "council_decision": "CNL-20261207-A518",
-  "policy": "Immutable upstream SHA pins replace unpatched upstream forks; a live patch branch is carried only when shipping an explicit NullG patch.",
+  "policy": "Immutable upstream SHA pins replace unpatched upstream forks; a live patch branch is carried only when shipping an explicit NullG patch. All upstream packages and binary fetchers require signature verification or explicit human-reviewed pinned checksum promotion.",
   "verification_toolchain": {
     "charon": {
       "upstream": "https://github.com/AeneasVerif/charon",
@@ -18,6 +18,48 @@
       "upstream": "https://github.com/leanprover/lean4",
       "tag": "v4.36.0",
       "rev": "6cb9bf8b09f224acd014db1b28f06c7608bc102b"
+    }
+  },
+  "upstream_aurora": {
+    "alarm_aurora": {
+      "upstream": "https://github.com/aurora-silicon/alarm-aurora",
+      "snapshot": "testing-20261207.4",
+      "published_at_utc": "2026-12-07T14:09:48Z",
+      "commit": "979b348322b8d414399d68d5265acff476a8d755",
+      "package_repository": "https://aurorasilicon.org/alarm-aurora/testing/aarch64",
+      "manifest_sha256": "cd4e6b51257500e9e4de8b31842622c77cda427b7318914e75e69b4240288624",
+      "package_database_sha256": "bb369b61f1727c7c784b1a339a290de1fc0e1b3354b2b8bc3705cfbe1aa57331",
+      "signing_key_sha256": "61958de67d68a099bb73075da94b244223d811a80e65edd512403a147734236d",
+      "signing_fingerprint": "A33623FB30665BEFAA0FFB6DE35EC749219B20F7"
+    },
+    "aurora_installer": {
+      "upstream": "https://github.com/aurora-silicon/aurora-installer",
+      "commit": "7322ec4cab0462dc6f8e17f2b4ebee6127d55785",
+      "schema_version": 5,
+      "minimum_version": "0.1.0",
+      "note": "Requires builds containing PRs #294/#302/#360 (26B123-j516s Wi-Fi recipes) for j516s."
+    }
+  },
+  "pinned_fetchers": {
+    "antigravity_bin": {
+      "version": "2.38.0",
+      "upstream_build": "2.38.0-4725664708952064",
+      "arch": "aarch64",
+      "url": "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/linux-arm/Antigravity.tar.gz",
+      "size_bytes": 208540801,
+      "sha256": "d6e194b8dd237903f44f5721219359d5ab5ef5576779c6dd903869aa7d9ba9f6",
+      "blake2b_512": "0ee2fea4c899f018121db121120dfdb8f8fc8224553b016fc7eac177c48b703f27eb23a9055e62e7ce2aa21565608eed81f5b19017e9a080b3c60a2ef2fcc2a8",
+      "promotion_policy": "human-reviewed-pinned-sha256"
+    },
+    "onepassword_cli_bin": {
+      "version": "2.43.0",
+      "arch": "aarch64",
+      "url": "https://cache.agilebits.com/dist/1P/op2/pkg/v2.43.0/op_linux_arm64_v2.43.0.zip",
+      "size_bytes": 15415979,
+      "sha256": "1c346b87679da8e9457a0a2895501c5a3b9289f00f3bfdfdfdffd485eddf9857",
+      "op_binary_sha256": "5ecbc161a1d821f57dabf0d76bb9d0a87a82caa563c3058c34490b31ced95be8",
+      "pgp_fingerprint": "3FEF9748469ADBE15DA7CA80AC2D62742012EA22",
+      "promotion_policy": "upstream-pgp-sig-and-pinned-sha256"
     }
   },
   "runtime_and_deferred_pins": {

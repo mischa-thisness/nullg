@@ -37,11 +37,14 @@
   - `lean/NullgVerify` (`lake exe nullg-verify`): Frozen Lean 4 static gatekeeper (`--self-test` 18/18 PASS, M3 Max `T6031`/`T6034` hard-blocked, pure Lean 4 SHA-256 `spec-pins.sha256` verification)
   - Stable-Rust runtime plane: `crates/nullg-bootctl` (with `nullg-update`), `crates/nullg-login`, `crates/nullg-opbroker`, and `crates/nullg-confinement` (52/52 Linux tests, `aarch64` cross-build, 7/7 live `j516s` Gate 0B Landlock+`bwrap` escape probes PASS)
   - Consolidated into single monorepo `mischa-thisness/nullg` with [`sources.lock.json`](sources.lock.json), [`spec-pins.sha256`](spec-pins.sha256), and [`VERIFICATION.md`](VERIFICATION.md)
-- [ ] **Step 4 — Signed `[nullg]` Feed, Schema-5 Catalog & 14-Day Physical Burn-In**
-  - Package `nullg-*` PKGBUILDs directly from `crates/` + pinned/verified upstream Antigravity & `1password-cli` fetchers (zero blind cron signing)
-  - Publish signed `[nullg]` pacman repo (`testing-signing` → soak → `stable-promotion`) gated via protected GitHub Environment
-  - Generate upstream `aurora-installer` **Schema-5 OS catalog** with **hard pre-partition SoC allowlisting explicitly blocking M3 Max `T6031` & `T6034`**
-  - Run `j516s` as daily driver for 14 consecutive days before authorizing any Phase 1/2 custom R&D or public release announcement
+- [ ] **Step 4 — Signed `[nullg]` Feed, Schema-5 Catalog & 14-Day Physical Burn-In** *(Packages Installed, Red-Teamed & Benchmarked Live on `j516s`; 14-Day Burn-In Active & Operator GPG Key Ceremony Pending)*
+  - [x] Package `nullg-*` PKGBUILDs directly from `crates/` + pinned/verified upstream `antigravity-bin` & `1password-cli-bin` fetchers with human-reviewed `scripts/promote_fetcher.py` (zero blind cron signing)
+  - [x] Author declarative `overlay/` configs audited end-to-end by `lake exe nullg-verify` (`pacman.conf`, zero-`NOPASSWD` sudoers, `aurora-btrfs-v1`, systemd whitelist, canonical `net-policy-core` `nftables.conf`, `ProtectProc=default` + `CAP_SYS_PTRACE`/`~@debug` `_opbroker`, `LLMNR=no`/`MulticastDNS=no`)
+  - [x] Generate upstream `aurora-installer` **Schema-5 OS catalog** (`catalogs/nullg-v0.1.schema5.json`) pinning `alarm-aurora` `testing-20261207.4` digests in `sources.lock.json` and **hard-blocking M3 Max `T6031` & `T6034` pre-partition** (validated by `nullg-verify --check-catalog`)
+  - [x] Wire `.github/workflows/{ci,repo-signing}.yml` (`testing-signing` → soak → `stable-promotion` protected Environments) + offline `scripts/sign_nullg_repo.py` (dry-run verified on `j516s`) + `docs/burnin/BURNIN_LOG.md`
+  - [x] Install all 5 built `aarch64` `.pkg.tar.zst` packages live on physical `j516s` (`2.03 MiB`), pass 22/22 live confinement/`_opbroker` red-team checks, verify `nullg-bootctl status` (`State Well-Formed: true`), and optimize hot paths (`nullg-opbroker` `poll(2)` 170.8× faster, `nullg-bootctl` ARMv8.2 `+sha2` 3.15× faster)
+  - [ ] Publish operator `[nullg]` GPG public signing key & fingerprint to `keys/` after explicit key-ceremony confirmation
+  - [ ] Run `j516s` as daily driver for 14 consecutive days (`2026-12-07` → `2026-12-20`) logged in [`docs/burnin/BURNIN_LOG.md`](docs/burnin/BURNIN_LOG.md) before authorizing any Phase 1/2 custom R&D or public release announcement
 - [ ] **Mandatory Council Revisit (`2026-12-20`)**
   - Re-audit live telemetry, burn-in stability, and verification overhead (`<= 20%` weekly cap) per `CNL-20261207-A518`
 

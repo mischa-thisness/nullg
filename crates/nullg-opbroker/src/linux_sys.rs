@@ -149,3 +149,27 @@ fn get_socket_int_opt(fd: RawFd, optname: libc::c_int) -> io::Result<libc::c_int
     }
     Ok(val)
 }
+
+/// Blocks efficiently in the kernel via `poll(2)` until `fd` is readable or `timeout_ms` elapses.
+///
+/// Replaces busy-sleep polling so incoming connections wake in microseconds while idle CPU
+/// wakeups drop to ~4 Hz (`timeout_ms = 250`).
+pub fn wait_readable(fd: RawFd, timeout_ms: i32) -> io::Result<bool> {
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let rc = unsafe {
+        // SAFETY: `pfd` is a valid stack-allocated `pollfd` array of length 1.
+        libc::poll(&mut pfd as *mut libc::pollfd, 1, timeout_ms)
+    };
+    if rc < 0 {
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            return Ok(false);
+        }
+        return Err(err);
+    }
+    Ok(rc > 0)
+}

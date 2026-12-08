@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "council_decision": "CNL-20261207-A518",
+  "policy": "Hard pre-partition Apple Silicon SoC allowlist for NullG v0.1. Explicitly admits qualified M1, M2, M3, and M3 Pro (T6030) boards and unconditionally blocks M3 Max (T6031 / T6034) and un-admitted boards.",
+  "qualified_primary": [
+    "apple,j516s"
+  ],
+  "supported": [
+    "apple,j274",
+    "apple,j293",
+    "apple,j313",
+    "apple,j456",
+    "apple,j457",
+    "apple,j314s",
+    "apple,j314c",
+    "apple,j316s",
+    "apple,j316c",
+    "apple,j375c",
+    "apple,j375d",
+    "apple,j413",
+    "apple,j415",
+    "apple,j473",
+    "apple,j493",
+    "apple,j474s",
+    "apple,j414s",
+    "apple,j414c",
+    "apple,j416s",
+    "apple,j416c",
+    "apple,j475c",
+    "apple,j475d",
+    "apple,j180d",
+    "apple,j433",
+    "apple,j434",
+    "apple,j504",
+    "apple,j613",
+    "apple,j615",
+    "apple,j514s",
+    "apple,j516s"
+  ],
+  "refused": {
+    "apple,j514c": "HARD BLOCKED pre-partition (CNL-20261207-A518): MacBook Pro 14-inch M3 Max (T6031 / G15C) has no admitted main-kernel GPU render node on firmware 27.2 (aurora-silicon/linux#4168).",
+    "apple,j516c": "HARD BLOCKED pre-partition (CNL-20261207-A518): MacBook Pro 16-inch M3 Max (T6031 / G15C) has no admitted main-kernel GPU render node on firmware 27.2 (aurora-silicon/linux#4168).",
+    "apple,j514m": "HARD BLOCKED pre-partition (CNL-20261207-A518): MacBook Pro 14-inch M3 Max 14c/30c (T6034) is not admitted by kernel or Mesa.",
+    "apple,j516m": "HARD BLOCKED pre-partition (CNL-20261207-A518): MacBook Pro 16-inch M3 Max 14c/30c (T6034) is not admitted by kernel or Mesa."
+  }
+}

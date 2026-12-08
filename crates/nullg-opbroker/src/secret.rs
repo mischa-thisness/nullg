@@ -39,7 +39,7 @@ impl fmt::Display for SecretLoadError {
             }
             Self::InsecurePermissions { mode } => write!(
                 f,
-                "token file has insecure mode 0o{mode:04o}; expected 0o0600 or 0o0400 with zero group/other bits"
+                "token file has insecure mode 0o{mode:04o}; expected 0o0600 or 0o0400 with zero group/other bits (or root-owned 0o0440 inside systemd CREDENTIALS_DIRECTORY)"
             ),
             Self::FileTooLarge { size } => write!(
                 f,
@@ -169,11 +169,56 @@ where
 ///
 /// Requires strictly `0o0600` or `0o0400` (zero group/other bits, zero execute/setuid bits).
 pub fn validate_token_file_mode(raw_mode: u32) -> Result<(), SecretLoadError> {
+    validate_token_file_mode_for_context(raw_mode, false, 0)
+}
+
+/// Pure helper validating POSIX permissions for either a standalone token file (`0600`/`0400`)
+/// or a root-owned read-only systemd `LoadCredential` file (`0400`/`0440`) mounted inside a
+/// private non-world-accessible `$CREDENTIALS_DIRECTORY`.
+pub fn validate_token_file_mode_for_context(
+    raw_mode: u32,
+    in_private_systemd_credentials_dir: bool,
+    file_uid: u32,
+) -> Result<(), SecretLoadError> {
     let perm = raw_mode & 0o7777;
-    if (perm & 0o077) != 0 || (perm != 0o0600 && perm != 0o0400) {
+    if (perm & 0o7007) != 0 {
         return Err(SecretLoadError::InsecurePermissions { mode: perm });
     }
-    Ok(())
+    if perm == 0o0600 || perm == 0o0400 {
+        return Ok(());
+    }
+    if in_private_systemd_credentials_dir && file_uid == 0 && perm == 0o0440 {
+        return Ok(());
+    }
+    Err(SecretLoadError::InsecurePermissions { mode: perm })
+}
+
+#[cfg(unix)]
+fn is_in_private_systemd_credentials_dir(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let Some(cred_dir_os) = std::env::var_os("CREDENTIALS_DIRECTORY") else {
+        return false;
+    };
+    if cred_dir_os.is_empty() {
+        return false;
+    }
+    let cred_dir = Path::new(&cred_dir_os);
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let (Ok(canon_cred), Ok(canon_parent)) = (fs::canonicalize(cred_dir), fs::canonicalize(parent))
+    else {
+        return false;
+    };
+    if canon_parent != canon_cred {
+        return false;
+    }
+    // Verify the credentials directory itself has zero world permissions (`o=---`).
+    let Ok(dir_meta) = fs::metadata(&canon_cred) else {
+        return false;
+    };
+    dir_meta.is_dir() && ((dir_meta.mode() & 0o007) == 0)
 }
 
 /// Loads the 1Password service-account token strictly from `path`.
@@ -200,7 +245,8 @@ pub fn load_token_from_file(path: &Path) -> Result<SecretString, SecretLoadError
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        validate_token_file_mode(meta.mode())?;
+        let in_cred_dir = is_in_private_systemd_credentials_dir(path);
+        validate_token_file_mode_for_context(meta.mode(), in_cred_dir, meta.uid())?;
     }
 
     if meta.len() > MAX_TOKEN_FILE_BYTES {

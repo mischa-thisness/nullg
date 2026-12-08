@@ -1,0 +1,18 @@
+# NullG v3.2 — Frozen v0.1 Systemd Enabled-Unit Manifest
+# Audited by: `lake exe nullg-verify --check-systemd-units overlay/etc/nullg/systemd-units.list`
+# Strictly excludes sshd.service, nullg-diag-tb4.service, tailscaled.service, and NetworkManager.service.
+
+greetd.service enabled
+iwd.service enabled
+systemd-networkd.service enabled
+systemd-resolved.service enabled
+systemd-oomd.service enabled
+ntpd-rs.service enabled
+nftables.service enabled
+speakerguardd-v2-seat.path enabled
+nullg-opbroker.socket enabled
+nullg-boot-confirm.service enabled
+snapper-timeline.timer enabled
+snapper-cleanup.timer enabled
+fstrim.timer enabled
+systemd-zram-setup@zram0.service enabled

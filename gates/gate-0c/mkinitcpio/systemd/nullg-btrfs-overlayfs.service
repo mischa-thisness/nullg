@@ -12,7 +12,7 @@
 
 [Unit]
 Description=NullG Btrfs Read-Only Snapshot OverlayFS (initrd)
-Documentation=https://github.com/mischa-thisness/nullg-aurora/blob/main/docs/gates/GATE_0C_ROLLBACK.md
+Documentation=https://github.com/mischa-thisness/nullg/blob/main/docs/gates/GATE_0C_ROLLBACK.md
 DefaultDependencies=no
 AssertPathExists=/etc/initrd-release
 Requires=sysroot.mount

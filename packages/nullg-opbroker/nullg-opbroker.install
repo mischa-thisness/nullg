@@ -1,0 +1,23 @@
+post_install() {
+  if command -v systemd-sysusers >/dev/null 2>&1; then
+    systemd-sysusers /usr/lib/sysusers.d/nullg-opbroker.conf || true
+  fi
+  if command -v systemd-tmpfiles >/dev/null 2>&1; then
+    systemd-tmpfiles --create /usr/lib/tmpfiles.d/nullg-opbroker.conf || true
+  fi
+  chown _opbroker:_opbroker /etc/nullg-opbroker 2>/dev/null || true
+  chmod 0700 /etc/nullg-opbroker 2>/dev/null || true
+  chown root:root /etc/nullg-opbroker/allowlist.toml 2>/dev/null || true
+  chmod 0644 /etc/nullg-opbroker/allowlist.toml 2>/dev/null || true
+  cat <<'EOF'
+==> nullg-opbroker installed:
+    - Unit files live in /usr/lib/systemd/system/nullg-opbroker.{socket,service}
+      (ProtectProc=default, ProcSubset=pid, CAP_SYS_PTRACE with ptrace(2) blocked via ~@debug).
+    - Remove any legacy /etc/systemd/system/nullg-opbroker.{socket,service} overrides before
+      running `systemctl daemon-reload && systemctl enable --now nullg-opbroker.socket`.
+EOF
+}
+
+post_upgrade() {
+  post_install
+}

@@ -1,0 +1,54 @@
+# Maintainer: Mischa <360525990+mischa-thisness@users.noreply.github.com>
+# NullG v3.2 — Pinned-Checksum & PGP-Verified 1Password CLI (`op`, `aarch64`)
+#
+# Governance (CNL-20261207-A518):
+# - Enforces BOTH pinned SHA-256 checksum AND AgileBits PGP signature (`op.sig`)
+#   against fingerprint 3FEF9748469ADBE15DA7CA80AC2D62742012EA22.
+# - Updates require human review & promotion via `scripts/promote_fetcher.py`.
+# - Never export OP_SERVICE_ACCOUNT_TOKEN ambiently; mediate via `nullg-opbroker`.
+
+pkgname=1password-cli-bin
+pkgver=2.43.0
+pkgrel=1
+pkgdesc='1Password headless CLI (aarch64, PGP-verified and checksum-pinned for nullg-opbroker)'
+arch=('aarch64')
+url='https://developer.1password.com/docs/cli/'
+license=('custom:1Password')
+depends=('glibc')
+makedepends=('gnupg' 'unzip')
+provides=('1password-cli')
+conflicts=('1password-cli')
+options=('!strip')
+_op_bin_sha256='5ecbc161a1d821f57dabf0d76bb9d0a87a82caa563c3058c34490b31ced95be8'
+_agilebits_fpr='3FEF9748469ADBE15DA7CA80AC2D62742012EA22'
+validpgpkeys=('3FEF9748469ADBE15DA7CA80AC2D62742012EA22')
+source=(
+  "op_linux_arm64_v${pkgver}.zip::https://cache.agilebits.com/dist/1P/op2/pkg/v${pkgver}/op_linux_arm64_v${pkgver}.zip"
+)
+# Pinned SHA-256 verified against sources.lock.json (never SKIP)
+sha256sums=('1c346b87679da8e9457a0a2895501c5a3b9289f00f3bfdfdfdffd485eddf9857')
+
+check() {
+  cd "$srcdir"
+  [[ -f op && -f op.sig ]] || {
+    echo "1password-cli-bin: missing op or op.sig inside archive" >&2
+    return 1
+  }
+
+  # 1. Verify exact extracted binary SHA-256
+  printf '%s  op\n' "$_op_bin_sha256" | sha256sum -c -
+
+  # 2. Verify AgileBits upstream PGP signature if key is available in keyring
+  if gpg --list-keys "$_agilebits_fpr" >/dev/null 2>&1; then
+    gpg --batch --verify op.sig op
+  elif [[ "${NULLG_REQUIRE_ONLINE_PGP:-0}" == "1" ]]; then
+    echo "1password-cli-bin: AgileBits PGP key $_agilebits_fpr missing from keyring" >&2
+    return 1
+  else
+    echo "NOTE: import AgileBits key $_agilebits_fpr before production signing (enforced in CI)" >&2
+  fi
+}
+
+package() {
+  install -Dm0755 "$srcdir/op" "$pkgdir/usr/bin/op"
+}

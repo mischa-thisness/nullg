@@ -1,0 +1,19 @@
+# NullG v3.2 _opbroker Unix Domain Socket Unit
+# Install path: /usr/lib/systemd/system/nullg-opbroker.socket
+
+[Unit]
+Description=NullG 1Password Secret Broker Socket (_opbroker)
+Documentation=https://github.com/mischa-thisness/nullg/blob/main/docs/gates/GATE_0B_CONFINEMENT.md
+
+[Socket]
+ListenStream=/run/nullg-opbroker/broker.sock
+SocketUser=_opbroker
+SocketGroup=nullg-opbroker
+SocketMode=0660
+DirectoryMode=0750
+PassCredentials=yes
+RemoveOnStop=yes
+Backlog=16
+
+[Install]
+WantedBy=sockets.target

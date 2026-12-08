@@ -1,0 +1,23 @@
+# NullG v3.2 — Fail-closed ext_session_lock_v1 lockscreen service
+# Install path: /usr/lib/systemd/user/nullg-lock.service
+# Governance: CNL-20261207-A518
+
+[Unit]
+Description=NullG Fail-Closed Wayland Session Lock (ext_session_lock_v1)
+Documentation=https://github.com/mischa-thisness/nullg
+PartOf=graphical-session.target
+Before=sleep.target suspend.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/nullg-login lock --require-oom-protect
+OOMScoreAdjust=-900
+ManagedOOMPreference=omit
+Restart=on-failure
+RestartSec=1s
+NoNewPrivileges=no
+PrivateTmp=yes
+
+[Install]
+WantedBy=sleep.target

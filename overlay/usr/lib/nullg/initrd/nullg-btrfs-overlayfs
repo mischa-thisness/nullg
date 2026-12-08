@@ -1,0 +1,192 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# NullG v3.2 Gate 0C — Systemd Initrd Helper: nullg-btrfs-overlayfs
+# Install to: /usr/lib/nullg/initrd/nullg-btrfs-overlayfs
+# Invoked by: nullg-btrfs-overlayfs.service (After=sysroot.mount, Before=initrd-root-fs.target)
+#
+# Behavior:
+#   - Normal RW boot (aurora-btrfs-v1, rootflags=subvol=root, btrfs property ro=false):
+#     Records mode=normal-rw in /run/nullg-overlayfs/state and exits 0 without touching /sysroot.
+#   - Rollback RO snapshot boot (btrfs property ro=true, or nullg.overlayfs=force):
+#     1. Loads the 'overlay' module (CONFIG_OVERLAY_FS=m in linux-aurora).
+#     2. Mounts a bounded tmpfs (default size=25%) for upper/work directories.
+#     3. Stacks overlayfs directly onto /sysroot (mirroring systemd-volatile-root.c)
+#        so MS_SHARED mount --move EINVAL cannot occur and sysroot.mount stays active.
+#     4. Comments out ONLY the '/' row in the ephemeral overlay copy of /sysroot/etc/fstab
+#        so systemd-remount-fs.service does not fail trying to remount an overlayfs with
+#        Btrfs-specific mount options (subvol=root,compress=zstd:1). The underlying RO
+#        Snapper snapshot on disk is NEVER modified.
+#     5. Records rollback metadata in /run/nullg-overlayfs/state (preserved across switch-root).
+
+set -euo pipefail
+
+SYSROOT="${NULLG_SYSROOT:-/sysroot}"
+STATE_DIR="/run/nullg-overlayfs"
+STATE_FILE="$STATE_DIR/state"
+RW_DIR="$STATE_DIR/rw"
+
+MODE_OVERRIDE="auto"
+TMPFS_SIZE="25%"
+
+log() {
+  printf 'nullg-btrfs-overlayfs: %s\n' "$*" >&2
+}
+
+die() {
+  printf 'nullg-btrfs-overlayfs: ERROR: %s\n' "$*" >&2
+  exit 1
+}
+
+parse_cmdline() {
+  [[ -r /proc/cmdline ]] || return 0
+  local token val
+  for token in $(< /proc/cmdline); do
+    case "$token" in
+      nullg.overlayfs=off|nullg.overlayfs=0)
+        MODE_OVERRIDE="off"
+        ;;
+      nullg.overlayfs=force|nullg.overlayfs=1)
+        MODE_OVERRIDE="force"
+        ;;
+      nullg.overlayfs.size=*)
+        val="${token#nullg.overlayfs.size=}"
+        if [[ "$val" =~ ^[0-9]+(%|[KkMmGg])?$ ]]; then
+          TMPFS_SIZE="$val"
+        else
+          log "ignoring invalid nullg.overlayfs.size='$val'; keeping default $TMPFS_SIZE"
+        fi
+        ;;
+    esac
+  done
+}
+
+extract_subvol() {
+  local opts="$1"
+  printf '%s' "$opts" | tr ',' '\n' | sed -n -E 's#^subvol=/*(.+)$#\1#p' | tail -n 1
+}
+
+write_state() {
+  mkdir -p "$STATE_DIR"
+  cat > "$STATE_FILE"
+}
+
+main() {
+  parse_cmdline
+
+  if [[ "$MODE_OVERRIDE" == "off" ]]; then
+    log "disabled via kernel cmdline (nullg.overlayfs=off)"
+    write_state <<'EOF'
+mode=disabled
+EOF
+    return 0
+  fi
+
+  if ! findmnt -n "$SYSROOT" >/dev/null 2>&1; then
+    die "$SYSROOT is not mounted"
+  fi
+
+  local fstype source opts subvol
+  fstype="$(findmnt -n -o FSTYPE "$SYSROOT" | tail -n 1)"
+  source="$(findmnt -n -o SOURCE "$SYSROOT" | tail -n 1)"
+  opts="$(findmnt -n -o OPTIONS "$SYSROOT" | tail -n 1)"
+  subvol="$(extract_subvol "$opts")"
+
+  # Idempotent guard if systemd-volatile-root (systemd.volatile=overlay) already ran.
+  if [[ "$fstype" == "overlay" ]]; then
+    log "$SYSROOT is already mounted as overlay; leaving untouched"
+    write_state <<EOF
+mode=external-overlay
+lower_source=$source
+lower_subvol=$subvol
+EOF
+    return 0
+  fi
+
+  if [[ "$fstype" != "btrfs" ]]; then
+    log "$SYSROOT fstype is '$fstype' (not btrfs); skipping overlay"
+    write_state <<EOF
+mode=non-btrfs
+fstype=$fstype
+lower_source=$source
+EOF
+    return 0
+  fi
+
+  # Determine read-only snapshot state directly from the Btrfs subvolume property.
+  local prop_ro="ro=false"
+  local is_ro=0
+  if command -v btrfs >/dev/null 2>&1; then
+    prop_ro="$(btrfs property get -ts "$SYSROOT" ro 2>/dev/null || echo 'ro=unknown')"
+    if [[ "$prop_ro" == *"ro=true"* ]]; then
+      is_ro=1
+    fi
+  fi
+
+  if (( is_ro == 0 )) && [[ "$MODE_OVERRIDE" != "force" ]]; then
+    log "sysroot is writable ($prop_ro, subvol=${subvol:-unknown}); keeping native Btrfs RW root"
+    write_state <<EOF
+mode=normal-rw
+lower_source=$source
+lower_subvol=$subvol
+lower_ro=false
+EOF
+    return 0
+  fi
+
+  log "read-only Btrfs sysroot detected ($prop_ro, subvol=${subvol:-unknown}); mounting tmpfs overlay (size=$TMPFS_SIZE)"
+
+  # Mandatory: CONFIG_OVERLAY_FS=m in linux-aurora; ensure module is loaded.
+  if ! grep -qw overlay /proc/filesystems 2>/dev/null; then
+    modprobe overlay || die "failed to load 'overlay' kernel module"
+  fi
+
+  mkdir -p "$RW_DIR"
+  mount -t tmpfs -o "size=${TMPFS_SIZE},mode=0755" tmpfs "$RW_DIR" || die "failed to mount tmpfs at $RW_DIR"
+  mkdir -p "$RW_DIR/upper" "$RW_DIR/work"
+
+  # Stack overlayfs directly over $SYSROOT (same kernel VFS pattern as systemd-volatile-root.c).
+  if ! mount -t overlay overlay \
+      -o "lowerdir=${SYSROOT},upperdir=${RW_DIR}/upper,workdir=${RW_DIR}/work" \
+      "$SYSROOT"; then
+    umount "$RW_DIR" 2>/dev/null || true
+    rmdir "$RW_DIR" 2>/dev/null || true
+    die "failed to mount overlayfs on $SYSROOT"
+  fi
+
+  # Kernel overlayfs superblock now retains internal vfsmount references to the tmpfs;
+  # detach the helper mountpoint cleanly just as systemd-volatile-root does.
+  umount "$RW_DIR" 2>/dev/null || true
+  rmdir "$RW_DIR" 2>/dev/null || true
+
+  # Verify overlay is genuinely active before touching ephemeral /sysroot/etc/fstab.
+  local active_fstype
+  active_fstype="$(findmnt -n -o FSTYPE "$SYSROOT" | tail -n 1)"
+  [[ "$active_fstype" == "overlay" ]] || die "post-mount check failed: $SYSROOT fstype is '$active_fstype'"
+
+  # Sanitize ONLY the '/' entry inside the ephemeral tmpfs copy of /sysroot/etc/fstab
+  # so systemd-remount-fs.service does not fail attempting Btrfs mount options on overlayfs.
+  if [[ -f "$SYSROOT/etc/fstab" ]]; then
+    if awk '
+      $0 ~ /^[[:space:]]*#/ || NF < 2 { print; next }
+      $2 == "/" { print "# [nullg-btrfs-overlayfs ephemeral rollback] " $0; next }
+      { print }
+    ' "$SYSROOT/etc/fstab" > "$SYSROOT/etc/fstab.nullg-tmp"; then
+      mv -f "$SYSROOT/etc/fstab.nullg-tmp" "$SYSROOT/etc/fstab"
+    else
+      rm -f "$SYSROOT/etc/fstab.nullg-tmp" 2>/dev/null || true
+      log "warning: could not sanitize ephemeral /sysroot/etc/fstab"
+    fi
+  fi
+
+  write_state <<EOF
+mode=rollback-overlay
+lower_source=$source
+lower_subvol=$subvol
+lower_ro=$([[ $is_ro -eq 1 ]] && echo true || echo forced)
+tmpfs_size=$TMPFS_SIZE
+EOF
+
+  log "overlayfs mounted cleanly over read-only snapshot subvol=${subvol:-unknown}"
+}
+
+main "$@"

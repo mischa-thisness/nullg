@@ -1,0 +1,19 @@
+# NullG v3.2 — Post-boot trial generation confirmation service
+# Install path: /usr/lib/systemd/system/nullg-boot-confirm.service
+# Promotes a booted pending_trial generation to confirmed via boot-policy-core
+# once graphical.target is reached cleanly. Exits 0 without mutating ESP on
+# normal boots where no pending_trial_generation is active.
+
+[Unit]
+Description=NullG Post-Boot Trial Generation Confirmation
+Documentation=https://github.com/mischa-thisness/nullg/blob/main/docs/gates/GATE_0C_ROLLBACK.md
+After=local-fs.target graphical.target
+ConditionPathExists=/boot/efi/NullG/state.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash -euo pipefail -c 'if /usr/bin/nullg-bootctl status --json | /usr/bin/grep -q "\"pending_trial_generation\": null"; then exit 0; fi; exec /usr/bin/nullg-bootctl confirm'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=graphical.target

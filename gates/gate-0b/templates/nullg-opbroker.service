@@ -22,8 +22,8 @@ Wants=network-online.target
 Type=simple
 User=_opbroker
 Group=_opbroker
-RuntimeDirectory=nullg-opbroker
-RuntimeDirectoryMode=0750
+# /run/nullg-opbroker (0750 _opbroker:nullg-opbroker) is managed by tmpfiles.d and
+# nullg-opbroker.socket so systemd never chowns it to _opbroker:_opbroker on activation.
 
 # Load 0600 token exclusively through systemd's private credential mount
 # ($CREDENTIALS_DIRECTORY/op_token) — NEVER via ambient environment variables.
@@ -42,8 +42,8 @@ UMask=0077
 
 # Strict systemd sandbox hardening
 NoNewPrivileges=yes
-CapabilityBoundingSet=
-AmbientCapabilities=
+CapabilityBoundingSet=CAP_SYS_PTRACE
+AmbientCapabilities=CAP_SYS_PTRACE
 PrivateTmp=yes
 PrivateDevices=yes
 PrivateUsers=no
@@ -55,7 +55,11 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
-ProtectProc=invisible
+# ProtectProc=default + ProcSubset=pid + CAP_SYS_PTRACE (with ptrace(2) syscall
+# blocked below via SystemCallFilter=~@debug) permits _opbroker to readlink
+# UID 1000 callers' /proc/<pid>/{exe,ns/pid,ns/user} under yama ptrace_scope=1
+# without ever permitting ptrace(2) or cross-process memory inspection.
+ProtectProc=default
 ProcSubset=pid
 RestrictNamespaces=yes
 RestrictRealtime=yes

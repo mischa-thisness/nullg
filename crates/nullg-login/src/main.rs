@@ -243,6 +243,10 @@ fn main() -> ExitCode {
         "lock" => cmd_lock(rest),
         "check-oom" => cmd_check_oom(rest),
         "dump-templates" => cmd_dump_templates(),
+        "-V" | "--version" => {
+            println!("nullg-login {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
         "-h" | "--help" | "help" => {
             print_usage();
             ExitCode::SUCCESS

@@ -1,0 +1,56 @@
+# Maintainer: Mischa <360525990+mischa-thisness@users.noreply.github.com>
+# NullG v3.2 — Stable-Rust greetd Greeter & Fail-Closed ext_session_lock_v1 Lockscreen
+
+pkgname=nullg-login
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='NullG minimal greetd IPC greeter and fail-closed Wayland ext_session_lock_v1 lockscreen'
+arch=('aarch64')
+url='https://github.com/mischa-thisness/nullg'
+license=('MIT')
+depends=('glibc' 'greetd' 'oo7' 'niri')
+makedepends=()
+install=nullg-login.install
+options=('!debug' '!strip')
+source=()
+sha256sums=()
+
+_nullg_root() {
+  printf '%s' "${NULLG_SOURCE_ROOT:-$(cd "$startdir/../.." && pwd)}"
+}
+
+build() {
+  if [[ -n "${NULLG_PREBUILT_DIR:-}" ]]; then
+    [[ -x "${NULLG_PREBUILT_DIR}/nullg-login" ]] || {
+      echo "missing prebuilt binary: ${NULLG_PREBUILT_DIR}/nullg-login" >&2
+      return 1
+    }
+    return 0
+  fi
+  local root
+  root="$(_nullg_root)"
+  cd "$root"
+  export CARGO_TARGET_DIR="${srcdir}/target"
+  cargo build --release --locked -p nullg-login
+}
+
+package() {
+  local root bin
+  root="$(_nullg_root)"
+  if [[ -n "${NULLG_PREBUILT_DIR:-}" ]]; then
+    bin="${NULLG_PREBUILT_DIR}/nullg-login"
+  else
+    bin="${srcdir}/target/release/nullg-login"
+  fi
+
+  install -Dm0755 "$bin" "$pkgdir/usr/bin/nullg-login"
+  install -Dm0644 "$root/overlay/usr/lib/systemd/system/greetd.service.d/10-nullg.conf" \
+    "$pkgdir/usr/lib/systemd/system/greetd.service.d/10-nullg.conf"
+  install -Dm0644 "$root/overlay/usr/lib/systemd/user/nullg-lock.service" \
+    "$pkgdir/usr/lib/systemd/user/nullg-lock.service"
+  install -Dm0644 "$root/overlay/etc/greetd/config.toml" \
+    "$pkgdir/usr/share/nullg/login/greetd-config.toml"
+  install -Dm0644 "$root/overlay/etc/pam.d/greetd" \
+    "$pkgdir/usr/share/nullg/login/pam.d-greetd"
+  install -Dm0644 "$root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -1,0 +1,6 @@
+# NullG v3.2 — Aurora Btrfs Layout Contract (aurora-btrfs-v1)
+# Audited by: `lake exe nullg-verify --check-btrfs-layout overlay/etc/aurora/image-layout`
+format=1
+layout=aurora-btrfs-v1
+root_subvolume=root
+snapshots_subvolume=snapshots

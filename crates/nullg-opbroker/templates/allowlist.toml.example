@@ -2,7 +2,7 @@
 # Install to: /etc/nullg-opbroker/allowlist.toml
 # Ownership & mode on Linux: root:root 0644 (must NOT be group- or world-writable).
 #
-# Governing policy: nullg-aurora/docs/gates/GATE_0B_CONFINEMENT.md (CNL-20261207-A518)
+# Governing policy: docs/gates/GATE_0B_CONFINEMENT.md (CNL-20261207-A518)
 #
 # Notes:
 # - Only explicit 3-segment (op://<vault>/<item>/<field>) or 4-segment

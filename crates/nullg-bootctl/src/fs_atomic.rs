@@ -73,7 +73,7 @@ pub fn atomic_copy_and_hash(src: &Path, dst: &Path) -> Result<(u64, String), Boo
     let mut reader = File::open(src)?;
     let mut writer = File::create(&tmp_path)?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
+    let mut buf = vec![0u8; 256 * 1024];
     let mut total: u64 = 0;
 
     loop {
@@ -112,7 +112,7 @@ fn sync_parent_dir(dir: &Path) -> Result<(), BootctlError> {
 pub fn sha256_file(path: &Path) -> Result<(u64, String), BootctlError> {
     let mut f = File::open(path)?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
+    let mut buf = vec![0u8; 256 * 1024];
     let mut total: u64 = 0;
     loop {
         let n = f.read(&mut buf)?;
@@ -193,14 +193,21 @@ pub fn verify_manifest_artifacts(
                 ))
             })?;
 
-            total_bytes = total_bytes
-                .saturating_add(verify_single_file(esp_dir, img_rel, img_sha, "Image")?);
-            total_bytes = total_bytes.saturating_add(verify_single_file(
-                esp_dir,
-                initrd_rel,
-                initrd_sha,
-                "initramfs.img",
-            )?);
+            let (img_bytes, initrd_bytes) = std::thread::scope(|s| {
+                let h_img = s.spawn(|| verify_single_file(esp_dir, img_rel, img_sha, "Image"));
+                let h_initrd =
+                    s.spawn(|| verify_single_file(esp_dir, initrd_rel, initrd_sha, "initramfs.img"));
+                let img_res = h_img.join().map_err(|_| {
+                    BootctlError::IntegrityFailed("Image verification thread panicked".to_owned())
+                })??;
+                let initrd_res = h_initrd.join().map_err(|_| {
+                    BootctlError::IntegrityFailed(
+                        "initramfs.img verification thread panicked".to_owned(),
+                    )
+                })??;
+                Ok::<(u64, u64), BootctlError>((img_res, initrd_res))
+            })?;
+            total_bytes = total_bytes.saturating_add(img_bytes).saturating_add(initrd_bytes);
         }
         ManifestProtocol::Efi => {
             if manifest.esp_image_path.is_some() || manifest.esp_initramfs_path.is_some() {

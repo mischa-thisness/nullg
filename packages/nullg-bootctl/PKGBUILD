@@ -1,0 +1,56 @@
+# Maintainer: Mischa <360525990+mischa-thisness@users.noreply.github.com>
+# NullG v3.2 — Stable-Rust Boot & Update Manager (`nullg-bootctl`, `nullg-update`)
+# Consumes Lean-verified `boot-policy-core` (CNL-20261207-A518).
+
+pkgname=nullg-bootctl
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='NullG boot generation, ESP quota, and atomic update manager backed by Lean-verified boot-policy-core'
+arch=('aarch64')
+url='https://github.com/mischa-thisness/nullg'
+license=('MIT')
+depends=('glibc' 'btrfs-progs' 'dosfstools' 'limine' 'snapper' 'aurora-boot')
+makedepends=()
+provides=('nullg-update')
+options=('!debug' '!strip')
+source=()
+sha256sums=()
+
+_nullg_root() {
+  printf '%s' "${NULLG_SOURCE_ROOT:-$(cd "$startdir/../.." && pwd)}"
+}
+
+build() {
+  if [[ -n "${NULLG_PREBUILT_DIR:-}" ]]; then
+    [[ -x "${NULLG_PREBUILT_DIR}/nullg-bootctl" ]] || {
+      echo "missing prebuilt binary: ${NULLG_PREBUILT_DIR}/nullg-bootctl" >&2
+      return 1
+    }
+    return 0
+  fi
+  local root
+  root="$(_nullg_root)"
+  cd "$root"
+  export CARGO_TARGET_DIR="${srcdir}/target"
+  # Every qualified Apple Silicon SoC (M1/M2/M3/M4) implements ARMv8.2 SHA-256 hardware crypto.
+  # Arch ARM's default makepkg CFLAGS (`-march=armv8-a`) otherwise overrides sha2-asm's `+crypto`.
+  CFLAGS="${CFLAGS/-march=armv8-a/-march=armv8-a+crypto}" \
+  RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+sha2" \
+    cargo build --release --locked -p nullg-bootctl
+}
+
+package() {
+  local root bin
+  root="$(_nullg_root)"
+  if [[ -n "${NULLG_PREBUILT_DIR:-}" ]]; then
+    bin="${NULLG_PREBUILT_DIR}/nullg-bootctl"
+  else
+    bin="${srcdir}/target/release/nullg-bootctl"
+  fi
+
+  install -Dm0755 "$bin" "$pkgdir/usr/bin/nullg-bootctl"
+  ln -s nullg-bootctl "$pkgdir/usr/bin/nullg-update"
+  install -Dm0644 "$root/overlay/usr/lib/systemd/system/nullg-boot-confirm.service" \
+    "$pkgdir/usr/lib/systemd/system/nullg-boot-confirm.service"
+  install -Dm0644 "$root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

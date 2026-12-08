@@ -1,0 +1,14 @@
+post_install() {
+  cat <<'EOF'
+==> nullg-base installed:
+    - Apply verified default-deny net-policy-core firewall with:
+        sudo /usr/bin/nullg-apply-firewall --reload
+      (or pass --with-dev-dropins ONLY while actively debugging over TB4 DiagTb4).
+    - Validate sudoers: sudo visudo -cf /etc/sudoers.d/10-nullg-sudoers
+    - Rebuild initramfs after kernel/hook changes: sudo mkinitcpio -P
+EOF
+}
+
+post_upgrade() {
+  post_install
+}

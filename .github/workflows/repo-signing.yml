@@ -1,0 +1,208 @@
+name: NullG Signed [nullg] Pacman Repository (Protected Environments)
+
+# Governance (CNL-20261207-A518):
+# - ZERO blind cron auto-signing (`schedule:` is intentionally forbidden).
+# - All signing runs strictly on human `workflow_dispatch` inside protected
+#   GitHub Environments (`testing-signing` -> burn-in soak -> `stable-promotion`).
+# - Signer executes inside a `--network none` container and verifies that the
+#   secret key matches the committed public key fingerprint in `keys/`.
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Target repository channel (`testing` or `stable`)
+        required: true
+        default: testing
+        type: choice
+        options:
+          - testing
+          - stable
+      soak_tag:
+        description: Required when channel=stable — verified testing tag that completed soak
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: Run build + ephemeral dry-run signing without publishing
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nullg-repo-${{ inputs.channel }}
+  cancel-in-progress: false
+
+jobs:
+  pre-sign-gates:
+    name: Pre-Sign Policy, Pinned Fetchers & Catalog Gates
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify immutable spec pins, Schema-5 catalog & fetcher pins
+        run: |
+          python3 scripts/negative_controls/spec_pins.py --verify
+          python3 catalogs/build_schema5_catalog.py --check
+          python3 scripts/promote_fetcher.py --audit
+          python3 scripts/audit_repo_hygiene.py
+      - name: Verify stable promotion soak tag input
+        if: ${{ inputs.channel == 'stable' }}
+        run: |
+          if [[ ! "${{ inputs.soak_tag }}" =~ ^testing-[0-9]{8}\.[0-9]+$ ]]; then
+            echo "FAIL: stable promotion requires a verified testing-YYYYMMDD.N soak_tag" >&2
+            exit 1
+          fi
+
+  build-aarch64-binaries:
+    name: Build Release aarch64 Binaries & Provenance
+    needs: pre-sign-gates
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install aarch64 cross-linker & stable Rust target
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - name: Build release aarch64 runtime binaries
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          cargo build --release --locked --target aarch64-unknown-linux-gnu \
+            -p nullg-bootctl -p nullg-login -p nullg-opbroker -p nullg-confinement
+          mkdir -p out/aarch64-bin
+          cp target/aarch64-unknown-linux-gnu/release/{nullg-bootctl,nullg-login,nullg-opbroker,nullg-confinement} out/aarch64-bin/
+          file out/aarch64-bin/*
+          sha256sum out/aarch64-bin/* > out/aarch64-bin/SHA256SUMS
+      - name: Build Arch ARM .pkg.tar.zst archives in isolated container
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src archlinux:latest bash -euo pipefail -c '
+            pacman -Sy --noconfirm --needed base-devel pacman-contrib zstd
+            useradd -m builder
+            chown -R builder:builder /src/out
+            mkdir -p /src/out/packages
+            chown builder:builder /src/out/packages
+            for pkg in nullg-bootctl nullg-login nullg-opbroker nullg-confinement nullg-base; do
+              su - builder -c "cd /src/packages/$pkg && NULLG_SOURCE_ROOT=/src NULLG_PREBUILT_DIR=/src/out/aarch64-bin PKGDEST=/src/out/packages CARCH=aarch64 makepkg -f --nodeps --skippgpcheck"
+            done
+          '
+      - uses: actions/attest-build-provenance@v2
+        if: ${{ !inputs.dry_run }}
+        with:
+          subject-path: |
+            out/packages/*.pkg.tar.zst
+            out/aarch64-bin/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nullg-candidate-packages
+          path: |
+            out/packages/*.pkg.tar.zst
+            out/aarch64-bin/SHA256SUMS
+          retention-days: 14
+
+  sign-testing:
+    name: Sign [nullg] Testing Repo (Protected Environment)
+    needs: build-aarch64-binaries
+    if: ${{ inputs.channel == 'testing' }}
+    runs-on: ubuntu-24.04
+    environment: testing-signing
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: nullg-candidate-packages
+          path: candidate
+      - name: Build offline signer container image
+        run: |
+          docker build -t nullg-signer - <<'EOF'
+          FROM archlinux:latest
+          RUN pacman -Sy --noconfirm --needed pacman gnupg python libarchive zstd && pacman -Scc --noconfirm
+          EOF
+      - name: Sign & verify [nullg] testing repository (--network none)
+        env:
+          NULLG_SIGNING_KEY: ${{ secrets.NULLG_TESTING_SIGNING_KEY }}
+          NULLG_SIGNING_PASSPHRASE: ${{ secrets.NULLG_TESTING_SIGNING_PASSPHRASE }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [[ "$DRY_RUN" == "true" ]]; then
+            docker run --rm --network none -v "$PWD:/src" -w /src nullg-signer \
+              python3 scripts/sign_nullg_repo.py \
+                --channel testing \
+                --packages candidate/out/packages \
+                --output out/repository \
+                --ephemeral-dry-run
+          else
+            jq -n '{key:env.NULLG_SIGNING_KEY,passphrase:env.NULLG_SIGNING_PASSPHRASE}' |
+              docker run --rm -i --network none -v "$PWD:/src" -w /src nullg-signer \
+                python3 scripts/sign_nullg_repo.py \
+                  --channel testing \
+                  --credentials-stdin \
+                  --public-key keys/nullg-testing.asc \
+                  --fingerprint-file keys/nullg-testing-fingerprint.txt \
+                  --packages candidate/out/packages \
+                  --output out/repository
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nullg-signed-testing-repo
+          path: out/repository/
+          retention-days: 30
+
+  promote-stable:
+    name: Promote Verified Soak Build to [nullg] Stable (Protected Environment)
+    needs: build-aarch64-binaries
+    if: ${{ inputs.channel == 'stable' && !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    environment: stable-promotion
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: nullg-candidate-packages
+          path: candidate
+      - name: Build offline signer container image
+        run: |
+          docker build -t nullg-signer - <<'EOF'
+          FROM archlinux:latest
+          RUN pacman -Sy --noconfirm --needed pacman gnupg python libarchive zstd && pacman -Scc --noconfirm
+          EOF
+      - name: Sign & verify [nullg] stable repository (--network none)
+        env:
+          NULLG_SIGNING_KEY: ${{ secrets.NULLG_STABLE_SIGNING_KEY }}
+          NULLG_SIGNING_PASSPHRASE: ${{ secrets.NULLG_STABLE_SIGNING_PASSPHRASE }}
+          SOAK_TAG: ${{ inputs.soak_tag }}
+        run: |
+          set -euo pipefail
+          jq -n '{key:env.NULLG_SIGNING_KEY,passphrase:env.NULLG_SIGNING_PASSPHRASE}' |
+            docker run --rm -i --network none -v "$PWD:/src" -w /src nullg-signer \
+              python3 scripts/sign_nullg_repo.py \
+                --channel stable \
+                --soak-tag "$SOAK_TAG" \
+                --credentials-stdin \
+                --public-key keys/nullg-stable.asc \
+                --fingerprint-file keys/nullg-stable-fingerprint.txt \
+                --packages candidate/out/packages \
+                --output out/repository-stable
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nullg-signed-stable-repo
+          path: out/repository-stable/
+          retention-days: 90

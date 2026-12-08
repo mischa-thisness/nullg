@@ -1,0 +1,25 @@
+# NullG v3.2 _opbroker Default Allowlist Policy (Fail-Closed)
+# Install path: /etc/nullg-opbroker/allowlist.toml (root:root 0644)
+# Governing policy: docs/gates/GATE_0B_CONFINEMENT.md (CNL-20261207-A518)
+#
+# By default, ZERO [[rules]] are enabled (deny-all) until the local operator
+# adds explicit UID/GID/exe/op://vault/item/field rules.
+
+[policy]
+allow_root_peer = false
+reject_no_new_privs = true
+require_peer_exe = true
+require_peer_cgroup = true
+require_matching_namespaces = true
+denied_cgroup_substrings = [
+    "nullg-agent",
+    "nullg-sandbox",
+    "nullg-confined",
+    "antigravity-agent",
+    "bwrap",
+    "bubblewrap",
+]
+
+[rate_limit]
+requests_per_minute = 10
+burst = 3

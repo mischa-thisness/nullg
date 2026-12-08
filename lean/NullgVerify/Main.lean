@@ -11,6 +11,7 @@ Usage:
   nullg-verify --check-pacman <file>
   nullg-verify --check-btrfs-layout <file>
   nullg-verify --check-systemd-units <file>
+  nullg-verify --check-catalog <schema5-json-file>
   nullg-verify --check-spec-pins <pins-file> --root <repo-root>
   nullg-verify --self-test
 -/
@@ -141,6 +142,7 @@ private def printUsage : IO Unit := do
   IO.eprintln "  nullg-verify --check-pacman <file>"
   IO.eprintln "  nullg-verify --check-btrfs-layout <file>"
   IO.eprintln "  nullg-verify --check-systemd-units <file>"
+  IO.eprintln "  nullg-verify --check-catalog <schema5-json-file>"
   IO.eprintln "  nullg-verify --check-spec-pins <pins-file> --root <repo-root>"
   IO.eprintln "  nullg-verify --self-test"
 
@@ -158,6 +160,8 @@ private def runSelfTest : IO UInt32 := do
   ok := (← assertCase "soc allows T6030 / j516s" (checkSoc "T6030" && checkSoc "j516s" && checkSoc "apple,j516s")) && ok
   ok := (← assertCase "soc hard-blocks M3 Max T6031 / t6031" (!checkSoc "T6031" && !checkSoc "t6031" && !checkSoc "apple,t6031")) && ok
   ok := (← assertCase "soc hard-blocks M3 Max T6034 / t6034" (!checkSoc "T6034" && !checkSoc "t6034" && !checkSoc "apple,t6034")) && ok
+  ok := (← assertCase "soc hard-blocks M3 Max boards apple,j514c/j516c/j514m/j516m"
+    (!checkSoc "apple,j514c" && !checkSoc "apple,j516c" && !checkSoc "apple,j514m" && !checkSoc "apple,j516m")) && ok
   ok := (← assertCase "soc fails closed on unknown target" (!checkSoc "" && !checkSoc "unknown-soc")) && ok
 
   let goodSudo := "# ZERO NOPASSWD\nDefaults env_reset\n%wheel ALL=(ALL:ALL) ALL\n"
@@ -185,6 +189,13 @@ private def runSelfTest : IO UInt32 := do
   ok := (← assertCase "systemd whitelist accepts v0.1 core units" (checkSystemdUnitsContent goodUnits)) && ok
   ok := (← assertCase "systemd whitelist rejects sshd.service" (!checkSystemdUnitsContent badUnits)) && ok
   ok := (← assertCase "systemd whitelist rejects dev-only nullg-diag-tb4.service" (!checkSystemdUnitsContent badUnitsDiag)) && ok
+
+  let goodCatalog := "{\n  \"schemaVersion\": 5,\n  \"models\": [\n    {\n      \"deviceIdentifier\": \"apple,j516s\",\n      \"status\": \"enabled\"\n    },\n    {\n      \"deviceIdentifier\": \"apple,j516c\",\n      \"status\": \"disabled\"\n    }\n  ]\n}\n"
+  let badCatalogMax := "{\n  \"schemaVersion\": 5,\n  \"models\": [\n    {\n      \"deviceIdentifier\": \"apple,j516s\",\n      \"status\": \"enabled\"\n    },\n    {\n      \"deviceIdentifier\": \"apple,j516c\",\n      \"status\": \"enabled\"\n    }\n  ]\n}\n"
+  let badCatalogSchema4 := "{\n  \"schemaVersion\": 4,\n  \"models\": [\n    {\n      \"deviceIdentifier\": \"apple,j516s\",\n      \"status\": \"enabled\"\n    }\n  ]\n}\n"
+  ok := (← assertCase "schema-5 catalog accepts qualified j516s & disabled M3 Max" (checkSchema5CatalogContent goodCatalog)) && ok
+  ok := (← assertCase "schema-5 catalog rejects enabled M3 Max apple,j516c" (!checkSchema5CatalogContent badCatalogMax)) && ok
+  ok := (← assertCase "schema-5 catalog rejects non-Schema-5 catalog" (!checkSchema5CatalogContent badCatalogSchema4)) && ok
 
   let shaEmpty := sha256StringHex ""
   let shaAbc := sha256StringHex "abc"
@@ -272,6 +283,15 @@ def main (args : List String) : IO UInt32 := do
     else
       let bad := disallowedSystemdUnits content
       IO.eprintln s!"FAIL: systemd units '{path}' contain non-whitelisted or empty unit list: {bad}"
+      return 1
+  | ["--check-catalog", path] =>
+    let content ← IO.FS.readFile path
+    if checkSchema5CatalogContent content then
+      IO.println s!"PASS: Schema-5 catalog '{path}' satisfies schemaVersion=5 and hard-blocks M3 Max T6031/T6034"
+      return 0
+    else
+      let bad := disallowedCatalogModels content
+      IO.eprintln s!"FAIL: Schema-5 catalog '{path}' rejected (non-schema5, empty/duplicate, or disallowed models: {bad})"
       return 1
   | ["--check-spec-pins", pinsFile, "--root", rootDir] =>
     verifySpecPins pinsFile rootDir

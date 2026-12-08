@@ -86,17 +86,21 @@ impl SecretFetcher for OpCliFetcher {
         });
 
         let deadline = Instant::now() + self.timeout;
+        let mut sleep_us: u64 = 100;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
                 Ok(None) => {
-                    if Instant::now() >= deadline {
+                    let now = Instant::now();
+                    if now >= deadline {
                         let _ = child.kill();
                         let _ = child.wait();
                         let _ = reader_handle.join();
                         return Err(DenyReason::OpTimeout);
                     }
-                    thread::sleep(Duration::from_millis(10));
+                    let remaining = deadline.saturating_duration_since(now);
+                    thread::sleep(Duration::from_micros(sleep_us).min(remaining));
+                    sleep_us = (sleep_us * 2).min(5_000);
                 }
                 Err(_) => {
                     let _ = child.kill();

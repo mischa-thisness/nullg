@@ -24,7 +24,13 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="$SCRIPT_DIR/$PROG"
 
 MODE="full"
-WRAPPER="$SCRIPT_DIR/nullg-agent-shell.sh"
+if [[ -x "$SCRIPT_DIR/nullg-confinement" ]]; then
+  WRAPPER="$SCRIPT_DIR/nullg-confinement"
+elif [[ -x "/usr/bin/nullg-confinement" ]]; then
+  WRAPPER="/usr/bin/nullg-confinement"
+else
+  WRAPPER="$SCRIPT_DIR/nullg-agent-shell.sh"
+fi
 WORKSPACE=""
 JSON_OUT=""
 MD_OUT=""

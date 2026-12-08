@@ -71,6 +71,10 @@ fn main() -> ExitCode {
         "rollback" => cmd_rollback(&mgr),
         "gc" => cmd_gc(&mgr),
         "update" => cmd_update(&mgr, rest),
+        "-V" | "--version" => {
+            println!("nullg-bootctl {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
         "-h" | "--help" | "help" => {
             print_usage();
             ExitCode::SUCCESS

@@ -1,0 +1,26 @@
+{
+  "terminal.integrated.defaultProfile.linux": "nullg-confined-bash",
+  "terminal.integrated.profiles.linux": {
+    "nullg-confined-bash": {
+      "path": "/usr/bin/nullg-confinement",
+      "args": [
+        "--workspace",
+        "${workspaceFolder}",
+        "--",
+        "/usr/bin/bash",
+        "--noprofile",
+        "--norc"
+      ]
+    },
+    "nullg-confined-fish": {
+      "path": "/usr/bin/nullg-confinement",
+      "args": [
+        "--workspace",
+        "${workspaceFolder}",
+        "--",
+        "/usr/bin/fish",
+        "--no-config"
+      ]
+    }
+  }
+}
