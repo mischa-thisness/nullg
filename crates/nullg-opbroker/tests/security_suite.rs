@@ -1360,7 +1360,19 @@ allowed_refs = ["op://StressVault/item/field"]
             thread::spawn(move || {
                 let mut s = UnixStream::connect(&sp).unwrap();
                 s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-                s.write_all(b"READ op://StressVault/item/field\n").unwrap();
+                // Under high load on small CI runners, the broker may accept and immediately
+                // send `ERR denied_rate_limit` + close before the client thread executes write().
+                // Tolerate BrokenPipe/ConnectionReset on write and still strictly verify the
+                // broker's wire response (`OK` or `ERR denied_rate_limit`).
+                if let Err(e) = s.write_all(b"READ op://StressVault/item/field\n") {
+                    assert!(
+                        matches!(
+                            e.kind(),
+                            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                        ),
+                        "unexpected client write error: {e}"
+                    );
+                }
                 let mut resp = String::new();
                 s.read_to_string(&mut resp).unwrap();
                 resp
