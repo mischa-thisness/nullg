@@ -18,7 +18,7 @@ jobs:
     name: Stable Rust Workspace Tests & Clippy
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Install stable Rust toolchain
@@ -37,7 +37,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Install elan (pinned lean/lean-toolchain)
@@ -46,10 +46,13 @@ jobs:
             | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - name: Cache Lean .lake packages and build artifacts
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: lean/.lake
           key: nullg-lean-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}
+      - name: Fetch prebuilt Mathlib .olean cache (fast CI path)
+        working-directory: lean
+        run: lake exe cache get || true
       - name: Build Lean 4 proofs & nullg-verify
         working-directory: lean
         run: lake build
@@ -78,7 +81,7 @@ jobs:
     name: Linux nftables Syntax & Live Dual-Netns Packet Drops
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Install nftables & iproute2
@@ -89,17 +92,18 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Verify overlay/etc/nftables.conf matches canonical net-policy-core output
         run: |
-          cargo run -q -p net-policy-core --example render_nft -- v0 --flush > /tmp/rendered-v0.nft
+          cargo build -q -p net-policy-core --example render_nft
+          ./target/debug/examples/render_nft v0 --flush > /tmp/rendered-v0.nft
           diff -u overlay/etc/nftables.conf /tmp/rendered-v0.nft
-          unshare -Urn nft -c -f overlay/etc/nftables.conf
+          sudo unshare -n nft -c -f overlay/etc/nftables.conf
       - name: Run full net-policy-core negative controls (compiler + nft -c -f + dual-netns drops)
-        run: bash scripts/negative_controls/run_nft_negative_controls.sh
+        run: sudo bash scripts/negative_controls/run_nft_negative_controls.sh --render-bin ./target/debug/examples/render_nft
 
   distro-policy-and-hygiene:
     name: Schema-5 Catalog, Pinned Fetchers & Repo Hygiene Audit
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Validate Schema-5 catalog against sources.lock.json & M3 Max blocklist
