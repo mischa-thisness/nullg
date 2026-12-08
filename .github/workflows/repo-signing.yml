@@ -169,6 +169,143 @@ jobs:
           path: out/repository/
           retention-days: 30
 
+  publish-testing-pages:
+    name: Publish Signed [nullg] Testing Feed to GitHub Pages
+    needs: sign-testing
+    if: ${{ inputs.channel == 'testing' && !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: nullg-signed-testing-repo
+          path: pages-site/testing/aarch64
+      - name: Verify signed testing feed & generate static Pages index
+        run: |
+          set -euo pipefail
+          FEED_DIR="pages-site/testing/aarch64"
+          FPR="$(tr -d '[:space:]' < keys/nullg-testing-fingerprint.txt | tr '[:lower:]' '[:upper:]')"
+
+          # Reject any symlinks before packaging for GitHub Pages
+          if find "$FEED_DIR" -type l | grep -q .; then
+            echo "FAIL: symlink detected in signed repository artifact" >&2
+            exit 1
+          fi
+
+          # Assert required repository files and public key match
+          for req in nullg.db nullg.db.sig nullg.db.tar.gz nullg.db.tar.gz.sig \
+                     nullg.files nullg.files.sig nullg.files.tar.gz nullg.files.tar.gz.sig \
+                     nullg.asc manifest.json manifest.json.sig; do
+            test -f "$FEED_DIR/$req"
+          done
+          cmp -s keys/nullg-testing.asc "$FEED_DIR/nullg.asc"
+
+          # Verify manifest metadata is non-dry-run testing signed by committed fingerprint
+          python3 - "$FEED_DIR/manifest.json" "$FPR" <<'PY'
+          import json, sys
+          doc = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert doc["channel"] == "testing", f"unexpected channel: {doc['channel']}"
+          assert doc["dry_run"] is False, "refusing to publish dry_run manifest"
+          assert doc["signing_key"].upper() == sys.argv[2], "manifest signing_key mismatch"
+          assert len(doc["packages"]) >= 5, f"expected >= 5 packages, got {len(doc['packages'])}"
+          PY
+
+          # Independently verify every .sig file against committed keys/nullg-testing.asc
+          VERIFY_HOME="$(mktemp -d -m 0700)"
+          trap 'gpgconf --homedir "$VERIFY_HOME" --kill gpg-agent || true; rm -rf "$VERIFY_HOME"' EXIT
+          gpg --no-options --homedir "$VERIFY_HOME" --batch --import keys/nullg-testing.asc
+          SIG_COUNT=0
+          for sig in "$FEED_DIR"/*.sig; do
+            target="${sig%.sig}"
+            test -f "$target"
+            gpg --no-options --homedir "$VERIFY_HOME" --batch --verify "$sig" "$target"
+            SIG_COUNT=$((SIG_COUNT + 1))
+          done
+          if [[ "$SIG_COUNT" -lt 10 ]]; then
+            echo "FAIL: expected >= 10 verified .sig files, got $SIG_COUNT" >&2
+            exit 1
+          fi
+          echo "PASS: verified $SIG_COUNT detached GPG signatures against $FPR"
+
+          # Emit .nojekyll and zero-external-CDN static index.html
+          : > pages-site/.nojekyll
+          python3 - "$FEED_DIR/manifest.json" "$FPR" "pages-site/index.html" <<'PY'
+          import html, json, sys
+          doc = json.load(open(sys.argv[1], encoding="utf-8"))
+          fpr = html.escape(sys.argv[2])
+          rows = []
+          for pkg in doc["packages"]:
+              fn = html.escape(pkg["filename"])
+              rows.append(
+                  f"<tr><td><code>{html.escape(pkg['name'])}</code></td>"
+                  f"<td><a href=\"testing/aarch64/{fn}\"><code>{fn}</code></a> "
+                  f"(<a href=\"testing/aarch64/{fn}.sig\">.sig</a>)</td>"
+                  f"<td>{int(pkg['bytes']):,} B</td>"
+                  f"<td><code>{html.escape(pkg['sha256'][:16])}…</code></td></tr>"
+              )
+          table_rows = "\n      ".join(rows)
+          page = f"""<!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>NullG [nullg] Testing Package Feed (aarch64)</title>
+            <style>
+              :root {{ color-scheme: dark; }}
+              body {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: #0b0c10; color: #e5e7eb; max-width: 960px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }}
+              a {{ color: #38bdf8; }}
+              pre {{ background: #141720; padding: 1rem; border: 1px solid #262b38; border-radius: 6px; overflow-x: auto; }}
+              table {{ width: 100%; border-collapse: collapse; margin-top: 1rem; font-size: 0.9rem; }}
+              th, td {{ text-align: left; padding: 0.5rem; border-bottom: 1px solid #262b38; }}
+              th {{ color: #9ca3af; }}
+            </style>
+          </head>
+          <body>
+            <h1>NullG <code>[nullg]</code> Testing Repository (<code>aarch64</code>)</h1>
+            <p>Signed first-party Arch Linux ARM packages for Apple Silicon (<a href="https://github.com/mischa-thisness/nullg">mischa-thisness/nullg</a>).</p>
+            <h2>Signing Key Fingerprint</h2>
+            <pre>{fpr}</pre>
+            <ul>
+              <li>Public key: <a href="testing/aarch64/nullg.asc"><code>testing/aarch64/nullg.asc</code></a></li>
+              <li>Signed manifest: <a href="testing/aarch64/manifest.json"><code>testing/aarch64/manifest.json</code></a> (<a href="testing/aarch64/manifest.json.sig"><code>.sig</code></a>)</li>
+              <li>Pacman DB: <a href="testing/aarch64/nullg.db"><code>testing/aarch64/nullg.db</code></a> (<a href="testing/aarch64/nullg.db.sig"><code>.sig</code></a>)</li>
+            </ul>
+            <h2><code>/etc/pacman.conf</code> Stanza</h2>
+            <pre>[nullg]
+          SigLevel = Required DatabaseRequired
+          Server = https://mischa-thisness.github.io/nullg/testing/aarch64</pre>
+            <h2>Published Packages</h2>
+            <table>
+              <thead><tr><th>Package</th><th>Archive</th><th>Size</th><th>SHA-256</th></tr></thead>
+              <tbody>
+                {table_rows}
+              </tbody>
+            </table>
+          </body>
+          </html>
+          """
+          open(sys.argv[3], "w", encoding="utf-8", newline="\n").write(page)
+          PY
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v6
+      - name: Upload signed testing feed artifact for Pages
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: pages-site
+          include-hidden-files: true
+      - name: Deploy signed testing feed to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
+
   promote-stable:
     name: Promote Verified Soak Build to [nullg] Stable (Protected Environment)
     needs: build-aarch64-binaries
