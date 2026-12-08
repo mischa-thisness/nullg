@@ -335,23 +335,22 @@ pub fn build_bwrap_invocation(
         }
         HomeMode::Masked => {
             push_ro_bind(&mut args, &home, &home);
-        }
-    }
+            // Explicitly mask every sensitive $HOME directory over the host RO home bind.
+            for rel in SENSITIVE_HOME_DIRS {
+                let target = format!("{home}/{rel}");
+                let host_kind = host
+                    .sensitive_home_kinds
+                    .iter()
+                    .find(|(k, _)| k == rel)
+                    .map(|(_, kind)| *kind)
+                    .unwrap_or(HostPathKind::Absent);
 
-    // Explicitly mask every sensitive $HOME directory in BOTH modes.
-    for rel in SENSITIVE_HOME_DIRS {
-        let target = format!("{home}/{rel}");
-        let host_kind = host
-            .sensitive_home_kinds
-            .iter()
-            .find(|(k, _)| k == rel)
-            .map(|(_, kind)| *kind)
-            .unwrap_or(HostPathKind::Absent);
-
-        if opts.home_mode == HomeMode::Minimal || host_kind == HostPathKind::Directory {
-            push_ro_tmpfs(&mut args, &target);
-        } else if host_kind == HostPathKind::File {
-            push_ro_bind(&mut args, "/dev/null", &target);
+                if host_kind == HostPathKind::Directory {
+                    push_ro_tmpfs(&mut args, &target);
+                } else if host_kind == HostPathKind::File {
+                    push_ro_bind(&mut args, "/dev/null", &target);
+                }
+            }
         }
     }
 
@@ -369,11 +368,17 @@ pub fn build_bwrap_invocation(
         push_ro_bind(&mut args, extra, extra);
     }
 
-    // 13. Bind ONLY the explicitly authorized `--workspace` directory read-write (applied last so
-    //     workspaces under `$HOME` mount cleanly over the tmpfs/RO `$HOME` layer).
+    // 13. Bind ONLY the explicitly authorized `--workspace` directory read-write (applied before
+    //     remounting minimal `$HOME` read-only so workspaces inside `$HOME` create their mountpoint
+    //     and stay RW while the entire enclosing empty `$HOME` tmpfs becomes strictly read-only,
+    //     eliminating 8 redundant sensitive-dir tmpfs superblocks without weakening isolation).
     args.push("--bind".to_owned());
     args.push(ws.clone());
     args.push(ws.clone());
+    if opts.home_mode == HomeMode::Minimal {
+        args.push("--remount-ro".to_owned());
+        args.push(home.clone());
+    }
     args.push("--chdir".to_owned());
     args.push(ws.clone());
 

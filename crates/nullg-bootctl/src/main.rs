@@ -18,7 +18,8 @@ fn print_usage() {
          nullg-bootctl [--esp <dir>] confirm [--gen <id>]\n  \
          nullg-bootctl [--esp <dir>] rollback\n  \
          nullg-bootctl [--esp <dir>] gc\n  \
-         nullg-bootctl [--esp <dir>] update --root-uuid <uuid> [--pkgbase linux-aurora]\n      \
+         nullg-bootctl [--esp <dir>] sync-limine\n  \
+         nullg-bootctl [--esp <dir>] update [--root-uuid <uuid>] [--pkgbase linux-aurora]\n      \
              [--boot-dir /boot] [--protocol linux|efi] [--root-ro] [--skip-pacman]\n  \
          nullg-update  [same flags as 'nullg-bootctl update']"
     );
@@ -70,6 +71,7 @@ fn main() -> ExitCode {
         "confirm" => cmd_confirm(&mgr, rest),
         "rollback" => cmd_rollback(&mgr),
         "gc" => cmd_gc(&mgr),
+        "sync-limine" => cmd_sync_limine(&mgr),
         "update" => cmd_update(&mgr, rest),
         "-V" | "--version" => {
             println!("nullg-bootctl {}", env!("CARGO_PKG_VERSION"));
@@ -314,6 +316,19 @@ fn cmd_gc(mgr: &BootManager<RealSystemOps>) -> ExitCode {
         }
         Err(e) => {
             eprintln!("nullg-bootctl gc: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn cmd_sync_limine(mgr: &BootManager<RealSystemOps>) -> ExitCode {
+    match mgr.sync_limine() {
+        Ok(default_gen) => {
+            println!("SYNCED limine.conf deterministically (default_entry -> gen-{default_gen:04}, 0 dtb_path)");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("nullg-bootctl sync-limine: {e}");
             ExitCode::from(1)
         }
     }

@@ -3,7 +3,7 @@
 
 pkgname=nullg-login
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='NullG minimal greetd IPC greeter and fail-closed Wayland ext_session_lock_v1 lockscreen'
 arch=('aarch64')
 url='https://github.com/mischa-thisness/nullg'

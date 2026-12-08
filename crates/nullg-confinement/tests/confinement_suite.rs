@@ -8,11 +8,12 @@ use nullg_confinement::bwrap::{
 use nullg_confinement::cli::{parse_args, CliAction, Stage1Args};
 use nullg_confinement::landlock_policy::{
     build_landlock_plan, handled_access_fs_for_abi, handled_access_net_for_abi,
-    non_dir_valid_access_mask, LandlockAccessClass, MaskedHomeEntries, LANDLOCK_ACCESS_FS_EXECUTE,
-    LANDLOCK_ACCESS_FS_IOCTL_DEV, LANDLOCK_ACCESS_FS_MAKE_BLOCK, LANDLOCK_ACCESS_FS_MAKE_CHAR,
-    LANDLOCK_ACCESS_FS_READ_DIR, LANDLOCK_ACCESS_FS_READ_FILE, LANDLOCK_ACCESS_FS_REFER,
-    LANDLOCK_ACCESS_FS_REMOVE_DIR, LANDLOCK_ACCESS_FS_TRUNCATE, LANDLOCK_ACCESS_FS_WRITE_FILE,
-    LANDLOCK_ACCESS_NET_BIND_TCP, LANDLOCK_ACCESS_NET_CONNECT_TCP,
+    handled_scope_for_abi, non_dir_valid_access_mask, LandlockAccessClass, MaskedHomeEntries,
+    LANDLOCK_ACCESS_FS_EXECUTE, LANDLOCK_ACCESS_FS_IOCTL_DEV, LANDLOCK_ACCESS_FS_MAKE_BLOCK,
+    LANDLOCK_ACCESS_FS_MAKE_CHAR, LANDLOCK_ACCESS_FS_READ_DIR, LANDLOCK_ACCESS_FS_READ_FILE,
+    LANDLOCK_ACCESS_FS_REFER, LANDLOCK_ACCESS_FS_REMOVE_DIR, LANDLOCK_ACCESS_FS_TRUNCATE,
+    LANDLOCK_ACCESS_FS_WRITE_FILE, LANDLOCK_ACCESS_NET_BIND_TCP, LANDLOCK_ACCESS_NET_CONNECT_TCP,
+    LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET, LANDLOCK_SCOPE_SIGNAL,
 };
 use nullg_confinement::policy::{
     is_forbidden_path, is_safe_resolv_run_path, is_safe_sandbox_wayland_socket,
@@ -336,13 +337,19 @@ fn stage1_bwrap_builder_enforces_hardening_online_dns_and_stage2_roundtrip() {
         &inv.args,
         &["--tmpfs", "/.snapshots", "--remount-ro", "/.snapshots"]
     ));
-    for rel in SENSITIVE_HOME_DIRS {
-        let target = format!("/home/mischa/{rel}");
-        assert!(
-            has_arg_seq(&inv.args, &["--tmpfs", &target, "--remount-ro", &target]),
-            "missing RO tmpfs mask for {target}"
-        );
-    }
+    // Minimal mode remounts the entire empty $HOME tmpfs read-only AFTER binding --workspace RW,
+    // ensuring zero sensitive host dirs exist and nothing outside --workspace is writable under $HOME.
+    assert!(has_arg_seq(&inv.args, &["--tmpfs", "/home/mischa"]));
+    assert!(has_arg_seq(
+        &inv.args,
+        &[
+            "--bind",
+            "/home/mischa/projects/demo",
+            "/home/mischa/projects/demo",
+            "--remount-ro",
+            "/home/mischa"
+        ]
+    ));
 
     // Verify Gate 0B online DNS fix binds systemd-resolved stub-resolv.conf RO.
     assert!(has_arg_seq(
@@ -465,6 +472,17 @@ fn stage2_landlock_abi_masks_and_gate0b_seven_probe_invariants() {
     assert_eq!(
         handled_access_net_for_abi(4, true),
         LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP
+    );
+
+    // ABI v6+ abstract Unix socket & cross-domain signal scoping active unconditionally.
+    assert_eq!(handled_scope_for_abi(5), 0);
+    assert_eq!(
+        handled_scope_for_abi(6),
+        LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL
+    );
+    assert_eq!(
+        handled_scope_for_abi(11),
+        LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL
     );
 
     // Non-directory mask MUST never contain directory-only flags (READ_DIR, REMOVE_DIR, REFER, etc.).
@@ -754,6 +772,90 @@ fn linux_live_landlock_and_bwrap_smoke_when_supported() {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(String::from_utf8_lossy(&out.stdout).contains("PASS_LIVE_CONFINEMENT"));
+
+        // Track D live kernel verification: Stage 2 seccomp-BPF blocks io_uring_setup &
+        // NETLINK_AUDIT / NETLINK_KOBJECT_UEVENT with EPERM, preserves NETLINK_ROUTE, and
+        // Landlock ABI v6+ blocks host abstract Unix sockets with EPERM in online mode.
+        let abi = probe_landlock_abi_version().unwrap_or(0);
+        if Command::new("/usr/bin/python3")
+            .arg("-c")
+            .arg("import socket, ctypes")
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+        {
+            let probe_py = r#"
+import ctypes, os, socket, sys
+libc = ctypes.CDLL(None, use_errno=True)
+nr_uring = 425
+buf = ctypes.create_string_buffer(120)
+rc = libc.syscall(nr_uring, 1, buf)
+assert rc < 0 and ctypes.get_errno() in (1, 38), f"io_uring not blocked: rc={rc} errno={ctypes.get_errno()}"
+
+# NETLINK_ROUTE (0) allowed for glibc DNS; NETLINK_AUDIT (9) & UEVENT (15) blocked with EPERM (1)
+s_rt = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
+s_rt.close()
+for proto in (9, 15):
+    try:
+        s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, proto)
+        s.close()
+        raise AssertionError(f"NETLINK proto {proto} unexpectedly opened")
+    except PermissionError:
+        pass
+
+# Check zero leaked file descriptors beyond 0,1,2 (+1 for listdir itself)
+fds = sorted(int(x) for x in os.listdir("/proc/self/fd"))
+assert len(fds) <= 4 and fds[:3] == [0, 1, 2], f"unexpected open fds: {fds}"
+print("PASS_SECCOMP_AND_FDS")
+"#;
+            let sec_out = Command::new(bin)
+                .arg("--workspace")
+                .arg(&ws)
+                .arg("--")
+                .arg("/usr/bin/python3")
+                .arg("-c")
+                .arg(probe_py)
+                .output()
+                .expect("run live seccomp probe");
+            assert!(
+                sec_out.status.success(),
+                "seccomp probe failed: stdout={} stderr={}",
+                String::from_utf8_lossy(&sec_out.stdout),
+                String::from_utf8_lossy(&sec_out.stderr)
+            );
+            assert!(String::from_utf8_lossy(&sec_out.stdout).contains("PASS_SECCOMP_AND_FDS"));
+
+            if abi >= 6 {
+                // Bind a host abstract Unix socket and prove confined online child gets EPERM!
+                use std::os::linux::net::SocketAddrExt;
+                use std::os::unix::net::{SocketAddr, UnixListener};
+                let abs_name = format!("nullg-ci-abs-probe-{}", std::process::id());
+                let addr = SocketAddr::from_abstract_name(abs_name.as_bytes()).unwrap();
+                let _host_abs = UnixListener::bind_addr(&addr).unwrap();
+                let abs_py = format!(
+                    "import socket\n\
+                     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n\
+                     try:\n    s.connect('\\0{abs_name}')\n    raise SystemExit(2)\n\
+                     except PermissionError:\n    print('PASS_ABSTRACT_BLOCKED')\n"
+                );
+                let abs_out = Command::new(bin)
+                    .arg("--workspace")
+                    .arg(&ws)
+                    .arg("--")
+                    .arg("/usr/bin/python3")
+                    .arg("-c")
+                    .arg(&abs_py)
+                    .output()
+                    .expect("run live abstract unix socket probe");
+                assert!(
+                    abs_out.status.success(),
+                    "abstract unix socket was NOT blocked on ABI {abi}: stdout={} stderr={}",
+                    String::from_utf8_lossy(&abs_out.stdout),
+                    String::from_utf8_lossy(&abs_out.stderr)
+                );
+                assert!(String::from_utf8_lossy(&abs_out.stdout).contains("PASS_ABSTRACT_BLOCKED"));
+            }
+        }
     }
 
     let _ = fs::remove_dir_all(&ws);

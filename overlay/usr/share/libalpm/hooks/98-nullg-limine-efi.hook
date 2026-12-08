@@ -1,0 +1,12 @@
+# NullG v3.2 — Refresh Limine's UEFI binary without letting aurora-limine-update
+# overwrite NullG-managed ESP/limine.conf or duplicate 60 MiB kernel images.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = limine
+
+[Action]
+Description = Refreshing Limine UEFI binary for NullG-managed ESP...
+When = PostTransaction
+Exec = /usr/lib/nullg/nullg-limine-efi-sync

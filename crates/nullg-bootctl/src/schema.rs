@@ -153,21 +153,30 @@ pub fn gen_dir_name(gen_id: u32) -> String {
     format!("gen-{gen_id:04}")
 }
 
-/// Convert a Limine entry title into the exact `aurora-limine-oneshot` entry ID
-/// convention (replacing spaces, parentheses, and commas with `-`).
-///
-/// Example (from `GATE_0C_ROLLBACK.md` lines 141–142):
-/// `"NullG Gen 0001 (confirmed, RO snapshot #1)"`
-/// -> `"NullG-Gen-0001--confirmed--RO-snapshot-#1-"`
+/// Convert a Limine entry title into the exact Limine 12.x BLI / `aurora-limine-oneshot`
+/// entry ID convention (`common/menu.c::bli_entry_base_id`):
+/// - Keeps `[0-9A-Za-z+_.@-]`
+/// - Maps `'/'` to `'.'`
+/// - Maps all other characters (spaces, parentheses, commas, `#`, etc.) to `'-'`
 #[must_use]
 pub fn limine_entry_id(title: &str) -> String {
-    title
+    let trimmed = title.strip_prefix('/').unwrap_or(title);
+    let mut out: String = trimmed
         .chars()
-        .map(|c| match c {
-            ' ' | '(' | ')' | ',' => '-',
-            other => other,
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '+' | '_' | '.' | '@' | '-') {
+                c
+            } else if c == '/' {
+                '.'
+            } else {
+                '-'
+            }
         })
-        .collect()
+        .collect();
+    if out.is_empty() || out == "." || out == ".." {
+        out.push('-');
+    }
+    out
 }
 
 /// Validate `aurora-btrfs-v1` subvolume contract for a manifest.

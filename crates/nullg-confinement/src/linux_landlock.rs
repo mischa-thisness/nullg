@@ -1,10 +1,12 @@
 //! Isolated, strictly audited Linux Landlock & UID syscall module.
 //!
-//! This is the ONLY module in `nullg-confinement` permitted to use `unsafe`. Every `unsafe`
-//! block carries an explicit `// SAFETY:` justification.
+//! Together with `linux_seccomp`, this is one of the two isolated Linux syscall modules in
+//! `nullg-confinement` permitted to use `unsafe`. Every `unsafe` block carries an explicit
+//! `// SAFETY:` justification.
 
 #![allow(unsafe_code)]
 
+use std::collections::HashMap;
 use std::ffi::CString;
 use std::fmt;
 use std::io;
@@ -14,15 +16,16 @@ use std::path::Path;
 use std::ptr;
 
 use crate::landlock_policy::{
-    handled_access_fs_for_abi, handled_access_net_for_abi, LandlockRulePlan,
-    LANDLOCK_CREATE_RULESET_VERSION, LANDLOCK_RULE_PATH_BENEATH,
+    handled_access_fs_for_abi, handled_access_net_for_abi, handled_scope_for_abi,
+    LandlockRulePlan, LANDLOCK_CREATE_RULESET_VERSION, LANDLOCK_RULE_PATH_BENEATH,
 };
 
-/// Linux UAPI `struct landlock_ruleset_attr` (ABI v1..v5).
+/// Linux UAPI `struct landlock_ruleset_attr` (ABI v1..v6+, 24 bytes).
 #[repr(C)]
 pub struct LandlockRulesetAttr {
     pub handled_access_fs: u64,
     pub handled_access_net: u64,
+    pub scoped: u64,
 }
 
 /// Linux UAPI `struct landlock_path_beneath_attr` (`__attribute__((packed))`, 12 bytes).
@@ -59,6 +62,7 @@ pub enum LandlockOutcome {
         abi_version: u32,
         rules_applied: usize,
         tcp_denied: bool,
+        scoped_ipc_and_signals: bool,
     },
     FallbackUnrestricted,
 }
@@ -138,6 +142,17 @@ pub fn apply_landlock_plan(
     plan: &LandlockRulePlan,
     allow_fallback: bool,
 ) -> Result<LandlockOutcome, LandlockError> {
+    apply_landlock_plan_with_hints(plan, allow_fallback, &HashMap::new())
+}
+
+/// Optimized variant of `apply_landlock_plan` accepting optional pre-resolved `is_dir`
+/// hints (from `getdents64` `d_type` for non-symlink entries) to skip redundant `fstat()`
+/// syscalls while enforcing the exact same Landlock ruleset bit-for-bit.
+pub fn apply_landlock_plan_with_hints(
+    plan: &LandlockRulePlan,
+    allow_fallback: bool,
+    dir_hints: &HashMap<String, bool>,
+) -> Result<LandlockOutcome, LandlockError> {
     let abi_version = match probe_landlock_abi_version() {
         Ok(v) if v >= 1 => v,
         Ok(_) => {
@@ -161,13 +176,17 @@ pub fn apply_landlock_plan(
 
     let handled_fs = handled_access_fs_for_abi(abi_version);
     let handled_net = handled_access_net_for_abi(abi_version, plan.offline);
+    let scoped = handled_scope_for_abi(abi_version);
     let attr = LandlockRulesetAttr {
         handled_access_fs: handled_fs,
         handled_access_net: handled_net,
+        scoped,
     };
-    // Pass 8 bytes on ABI v1..v3 (handled_access_fs only) and 16 bytes on ABI v4+.
-    let attr_size: usize = if abi_version >= 4 {
+    // Pass 8 bytes on ABI v1..v3, 16 bytes on ABI v4..v5, and 24 bytes on ABI v6+.
+    let attr_size: usize = if abi_version >= 6 {
         mem::size_of::<LandlockRulesetAttr>()
+    } else if abi_version >= 4 {
+        2 * mem::size_of::<u64>()
     } else {
         mem::size_of::<u64>()
     };
@@ -191,7 +210,8 @@ pub fn apply_landlock_plan(
 
     let mut rules_applied = 0usize;
     for entry in &plan.entries {
-        match open_path_fd(Path::new(&entry.path)) {
+        let hint = dir_hints.get(&entry.path).copied();
+        match open_path_fd(Path::new(&entry.path), hint) {
             Ok((path_fd, is_dir)) => {
                 let allowed_access = entry.access.access_mask(abi_version, is_dir);
                 if allowed_access == 0 {
@@ -268,22 +288,47 @@ pub fn apply_landlock_plan(
         abi_version,
         rules_applied,
         tcp_denied: handled_net != 0,
+        scoped_ipc_and_signals: scoped != 0,
     })
 }
 
-fn open_path_fd(path: &Path) -> io::Result<(OwnedFd, bool)> {
-    let cstr = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
+fn open_path_fd(path: &Path, is_dir_hint: Option<bool>) -> io::Result<(OwnedFd, bool)> {
+    let raw_bytes = path.as_os_str().as_bytes();
+    if raw_bytes.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path contains NUL byte",
+        ));
+    }
 
-    let fd = unsafe {
-        // SAFETY: `cstr` is a valid NUL-terminated path string; `O_PATH | O_CLOEXEC` opens a
-        // path reference without reading/writing contents and closes on exec.
-        libc::open(cstr.as_ptr(), libc::O_PATH | libc::O_CLOEXEC)
+    let fd = if raw_bytes.len() < 4096 {
+        let mut stack_buf = [0u8; 4096];
+        stack_buf[..raw_bytes.len()].copy_from_slice(raw_bytes);
+        stack_buf[raw_bytes.len()] = 0;
+        unsafe {
+            // SAFETY: `stack_buf` is NUL-terminated at `raw_bytes.len()` and has no interior NUL.
+            libc::open(
+                stack_buf.as_ptr().cast::<libc::c_char>(),
+                libc::O_PATH | libc::O_CLOEXEC,
+            )
+        }
+    } else {
+        let cstr = CString::new(raw_bytes)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
+        unsafe {
+            // SAFETY: `cstr` is a valid NUL-terminated path string; `O_PATH | O_CLOEXEC` opens a
+            // path reference without reading/writing contents and closes on exec.
+            libc::open(cstr.as_ptr(), libc::O_PATH | libc::O_CLOEXEC)
+        }
     };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
     let owned = OwnedFd(fd);
+
+    if let Some(known_is_dir) = is_dir_hint {
+        return Ok((owned, known_is_dir));
+    }
 
     let mut st: libc::stat = unsafe {
         // SAFETY: `libc::stat` is a plain C POD struct valid when zero-initialized prior to `fstat`.
@@ -307,7 +352,7 @@ mod tests {
 
     #[test]
     fn uapi_struct_sizes_match_linux_kernel() {
-        assert_eq!(mem::size_of::<LandlockRulesetAttr>(), 16);
+        assert_eq!(mem::size_of::<LandlockRulesetAttr>(), 24);
         assert_eq!(mem::size_of::<LandlockPathBeneathAttr>(), 12);
     }
 }

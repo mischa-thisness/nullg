@@ -71,6 +71,17 @@ pub trait SystemOps {
     /// Return the currently running kernel release (`uname -r`).
     fn running_kernel_release(&self) -> Result<String, BootctlError>;
 
+    /// Discover the installed kernel release for `pkgbase` under `/usr/lib/modules/*/pkgbase`.
+    /// Defaults to `None` (callers fall back to `running_kernel_release()`).
+    fn installed_kernel_release(&self, _pkgbase: &str) -> Option<String> {
+        None
+    }
+
+    /// Auto-detect the root filesystem UUID from `/etc/aurora/image-layout` or `findmnt`.
+    fn detect_root_uuid(&self) -> Option<String> {
+        None
+    }
+
     /// Check whether `/usr/lib/modules/<kernel_release>/modules.dep` exists (lockstep check).
     fn kernel_modules_exist(&self, kernel_release: &str) -> bool;
 
@@ -339,6 +350,49 @@ impl SystemOps for RealSystemOps {
             return Err(BootctlError::SystemTool("uname -r failed".to_owned()));
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+
+    fn installed_kernel_release(&self, pkgbase: &str) -> Option<String> {
+        let entries = fs::read_dir("/usr/lib/modules").ok()?;
+        let mut matches = Vec::new();
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let pb = dir.join("pkgbase");
+            let deps = dir.join("modules.dep");
+            if !pb.is_file() || !deps.is_file() {
+                continue;
+            }
+            if let Ok(text) = fs::read_to_string(&pb) {
+                if text.trim() == pkgbase {
+                    if let Some(name) = entry.file_name().to_str() {
+                        matches.push(name.to_owned());
+                    }
+                }
+            }
+        }
+        matches.sort();
+        matches.pop()
+    }
+
+    fn detect_root_uuid(&self) -> Option<String> {
+        if let Ok(layout) = fs::read_to_string("/etc/aurora/image-layout") {
+            for line in layout.lines() {
+                if let Some(val) = line.strip_prefix("root_uuid=") {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+        let out = Command::new("findmnt").args(["-no", "UUID", "/"]).output().ok()?;
+        if out.status.success() {
+            let uuid = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            if !uuid.is_empty() {
+                return Some(uuid);
+            }
+        }
+        None
     }
 
     fn kernel_modules_exist(&self, kernel_release: &str) -> bool {

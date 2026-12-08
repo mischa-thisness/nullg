@@ -10,9 +10,11 @@
 
 ## Pending Operator Ceremony — `[nullg]` Signing Keys
 
+Full step-by-step Ed25519 certify-master + signing-subkey ceremony, protected GitHub Environment setup, and `pacman-key` verification commands live in [**`docs/SIGNING_KEY_CEREMONY.md`**](../docs/SIGNING_KEY_CEREMONY.md).
+
 Per Step 4 governance, public `[nullg]` signing keys are **not published until explicitly approved by the principal** after offline key generation and protected GitHub Environment setup:
 
 1. Generate two dedicated Ed25519 offline GPG keys (never shared with personal/SSH keys):
-   - **`nullg-testing`** → commit public key to `keys/nullg-testing.asc` + 40-hex fingerprint to `keys/nullg-testing-fingerprint.txt`; store private key & passphrase strictly in GitHub Environment **`testing-signing`** secrets (`NULLG_TESTING_SIGNING_KEY`, `NULLG_TESTING_SIGNING_PASSPHRASE`).
-   - **`nullg-stable`** → commit public key to `keys/nullg-stable.asc` + 40-hex fingerprint to `keys/nullg-stable-fingerprint.txt`; store private key & passphrase strictly in protected GitHub Environment **`stable-promotion`** (requiring human reviewer approval + verified soak tag).
-2. `scripts/sign_nullg_repo.py` fails closed if the imported signing key fingerprint does not match the committed `keys/*-fingerprint.txt` file, and runs inside a `--network none` container.
+   - **`nullg-testing`** → commit public key to `keys/nullg-testing.asc` + 40-hex fingerprint to `keys/nullg-testing-fingerprint.txt`; store signing subkey (`--export-secret-subkeys`) & passphrase strictly in GitHub Environment **`testing-signing`** secrets (`NULLG_TESTING_SIGNING_KEY`, `NULLG_TESTING_SIGNING_PASSPHRASE`).
+   - **`nullg-stable`** → commit public key to `keys/nullg-stable.asc` + 40-hex fingerprint to `keys/nullg-stable-fingerprint.txt`; store signing subkey & passphrase strictly in protected GitHub Environment **`stable-promotion`** (requiring human reviewer approval + verified soak tag).
+2. `scripts/sign_nullg_repo.py` executes inside a `--network none` container, fails closed if the imported signing subkey does not match the committed `keys/*-fingerprint.txt` file, signs with `--digest-algo SHA512`, and independently verifies every generated `.sig` against an isolated verify-only keyring containing strictly the committed public key (`keys/*.asc`).

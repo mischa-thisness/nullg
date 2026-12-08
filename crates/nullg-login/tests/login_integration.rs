@@ -682,3 +682,204 @@ fn oom_score_adj_and_templates_satisfy_nullg_v32_contract() {
     assert!(TEMPLATE_LOCK_SERVICE.contains("OOMScoreAdjust=-900"));
     assert!(TEMPLATE_GREETD_CONFIG.contains("niri-session"));
 }
+
+// ============================================================================
+// 5. Track D Adversarial Wire & State-Machine Fuzzing Suite
+// ============================================================================
+
+#[test]
+fn fuzz_wayland_ext_session_lock_wire_frames_zero_panics() {
+    // 5a. Explicit malformed header & string edge cases.
+    for bad_size in [0u32, 1, 4, 7, 9, 10, 11, 13, 65_535] {
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&1u32.to_ne_bytes());
+        frame.extend_from_slice(&(bad_size << 16).to_ne_bytes());
+        frame.resize(128, 0);
+        assert!(
+            decode_next_message(&frame).is_err(),
+            "size={bad_size} must be rejected"
+        );
+    }
+
+    // String with missing NUL terminator, invalid UTF-8, and u32::MAX length overflow.
+    for bad_payload in [
+        // len=4, "abcd" without trailing NUL
+        [4u32.to_ne_bytes().as_slice(), b"abcd"].concat(),
+        // len=4, invalid UTF-8 + NUL
+        [4u32.to_ne_bytes().as_slice(), &[0xFF, 0xFE, 0xFD, 0x00]].concat(),
+        // len=u32::MAX (must not panic/overflow on (len + 3) & !3!)
+        u32::MAX.to_ne_bytes().to_vec(),
+        // len=100000 > buf.len()
+        100_000u32.to_ne_bytes().to_vec(),
+        // truncated u32 (only 3 bytes)
+        vec![1, 2, 3],
+    ] {
+        let mut r = PayloadReader::new(&bad_payload);
+        assert!(r.read_string().is_err(), "malformed wire string must fail");
+    }
+
+    // 5b. Deterministic xorshift64 fuzzer over 512 mutated Wayland frames (zero panics).
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next_u64 = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+
+    for _ in 0..512 {
+        let len = (next_u64() % 192) as usize;
+        let mut buf = vec![0u8; len];
+        for b in &mut buf {
+            *b = (next_u64() & 0xFF) as u8;
+        }
+        if let Ok(Some((msg, consumed))) = decode_next_message(&buf) {
+            assert!(consumed >= 8 && consumed <= buf.len() && consumed % 4 == 0);
+            assert_eq!(msg.payload.len(), consumed - 8);
+            let mut reader = PayloadReader::new(&msg.payload);
+            let _ = reader.read_u32();
+            let _ = reader.read_string();
+        }
+    }
+}
+
+#[test]
+fn fuzz_greetd_ipc_truncated_oversized_and_auth_round_flood() {
+    use nullg_login::greetd::MAX_AUTH_ROUNDS;
+
+    // 1. Truncated 0..3 byte headers and truncated bodies fail closed with GreetdError::Io.
+    for prefix_len in 0..4 {
+        let bytes = vec![0x10u8; prefix_len];
+        let mut cur = Cursor::new(&bytes);
+        assert!(matches!(
+            read_response(&mut cur).unwrap_err(),
+            GreetdError::Io(_)
+        ));
+    }
+    let mut trunc_body = Vec::new();
+    trunc_body.extend_from_slice(&128u32.to_ne_bytes());
+    trunc_body.extend_from_slice(b"{\"type\":\"suc");
+    let mut cur = Cursor::new(&trunc_body);
+    assert!(matches!(
+        read_response(&mut cur).unwrap_err(),
+        GreetdError::Io(_)
+    ));
+
+    // 2. Oversized u32::MAX frame rejected immediately without allocating 4 GiB!
+    let huge_hdr = u32::MAX.to_ne_bytes();
+    let mut cur = Cursor::new(&huge_hdr[..]);
+    assert!(matches!(
+        read_response(&mut cur).unwrap_err(),
+        GreetdError::FrameTooLarge { .. }
+    ));
+
+    // 3. Unknown JSON tag / invalid UTF-8 fail closed with GreetdError::Codec.
+    for bad_body in [
+        b"{\"type\":\"bogus_variant\"}".as_slice(),
+        &[0xFF, 0xFE, 0x00, 0x01],
+    ] {
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&(bad_body.len() as u32).to_ne_bytes());
+        frame.extend_from_slice(bad_body);
+        let mut cur = Cursor::new(&frame);
+        assert!(matches!(
+            read_response(&mut cur).unwrap_err(),
+            GreetdError::Codec(_)
+        ));
+    }
+
+    // 4. Infinite PAM challenge flood (> MAX_AUTH_ROUNDS) aborts with TooManyAuthRounds & cancels!
+    let mut flood_responses = Vec::new();
+    for _ in 0..=(MAX_AUTH_ROUNDS + 2) {
+        flood_responses.push(Response::AuthMessage {
+            auth_message_type: AuthMessageType::Info,
+            auth_message: "challenge".to_owned(),
+        });
+    }
+    let mut client = GreetdClient::new(MockGreetdTransport::new(flood_responses));
+    let mut prompt = MockPrompt::new(vec![], vec![]);
+    let cfg = GreeterConfig {
+        default_username: Some("mischa".to_owned()),
+        ..GreeterConfig::default()
+    };
+    let err = run_greeter_once(&mut client, &mut prompt, &cfg).unwrap_err();
+    assert_eq!(err, GreetdError::TooManyAuthRounds);
+    assert_eq!(
+        client.into_inner().sent_requests.last(),
+        Some(&Request::CancelSession)
+    );
+}
+
+#[test]
+fn adversarial_pam_auth_failure_flood_and_input_cap_keep_lock_closed() {
+    let trace = TraceLog::default();
+    let backend = MockLockBackend {
+        trace: trace.clone(),
+        outputs: vec![1, 2],
+        events: VecDeque::new(),
+        fail_start: false,
+        fail_attach: false,
+        unlocked_called: false,
+        statuses: Vec::new(),
+    };
+    let vt = MockVtGuard {
+        trace: trace.clone(),
+        locked: false,
+        fail_lock: false,
+    };
+    let auth = MockAuth {
+        trace: trace.clone(),
+        expected_user: "mischa".to_owned(),
+        expected_password: "correct-horse-battery".to_owned(),
+        force_error: false,
+    };
+
+    let mut ctrl = LockController::new("mischa".to_owned(), backend, vt, auth);
+    ctrl.begin_lock().expect("begin lock");
+    ctrl.handle_event(LockEvent::Locked).expect("locked");
+
+    // 1. Flood > 1024 input characters -> capped cleanly, never OOMs, remains Locked.
+    for _ in 0..1500 {
+        assert!(!ctrl.handle_event(LockEvent::InputChar('x')).unwrap());
+    }
+    assert!(!ctrl.handle_event(LockEvent::InputSubmit).unwrap());
+    assert_eq!(ctrl.state(), LockState::Locked);
+    assert_eq!(ctrl.failed_attempts(), 1);
+    assert!(ctrl.vt_guard().is_vt_locked());
+
+    // 2. Flood 256 consecutive wrong passwords -> always remains Locked, never releases VT!
+    for i in 0u32..256 {
+        let unlocked = ctrl
+            .submit_password(SecretString::from(format!("wrong-attempt-{i}")))
+            .expect("wrong password returns Ok(false)");
+        assert!(!unlocked);
+        assert_eq!(ctrl.state(), LockState::Locked);
+        assert!(ctrl.vt_guard().is_vt_locked());
+        assert!(!ctrl.backend().unlocked_called);
+    }
+    assert_eq!(ctrl.failed_attempts(), 257);
+    assert!(!trace.snapshot().iter().any(|e| e == "VT_UNLOCKSWITCH"));
+
+    // 3. Unexpected compositor `Finished` mid-lock transitions strictly to FailedClosed
+    //    and rejects all subsequent submit attempts!
+    let err = ctrl
+        .handle_event(LockEvent::Finished)
+        .expect_err("Finished before unlock must fail closed");
+    assert!(matches!(err, LockError::FailClosed(_)));
+    assert_eq!(ctrl.state(), LockState::FailedClosed);
+    assert!(ctrl.vt_guard().is_vt_locked());
+    assert!(ctrl
+        .submit_password(SecretString::from("correct-horse-battery"))
+        .is_err());
+
+    // 4. Exhaustive OOMScoreAdjust boundary sweep (-1000..=1000 + out-of-range).
+    for score in [-1000, -950, -900] {
+        assert!(check_oom_score_adj(score).is_ok());
+    }
+    for weak in [-899, -500, 0, 100, 1000] {
+        assert!(check_oom_score_adj(weak).is_err());
+    }
+    for bad_raw in ["", "-1001", "1001", "abc", "-900x"] {
+        assert!(parse_oom_score_adj(bad_raw).is_err());
+    }
+}

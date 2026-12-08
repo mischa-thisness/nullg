@@ -144,13 +144,45 @@ fn hex_lower(bytes: &[u8]) -> String {
 }
 
 /// Resolve an ESP-relative path (like `"/NullG/gen-0001/Image"`) safely under `esp_dir`.
+/// Rejects path traversal, NUL bytes, backslashes, and symlink components under `esp_dir`.
 pub fn resolve_esp_path(esp_dir: &Path, esp_rel: &str) -> Result<PathBuf, BootctlError> {
-    if !esp_rel.starts_with('/') || esp_rel.contains("..") || esp_rel.contains('\\') {
+    if !esp_rel.starts_with('/')
+        || esp_rel.contains("..")
+        || esp_rel.contains('\\')
+        || esp_rel.contains('\0')
+    {
         return Err(BootctlError::InvalidBootContract(format!(
             "unsafe ESP relative path: {esp_rel:?}"
         )));
     }
-    Ok(esp_dir.join(esp_rel.trim_start_matches('/')))
+    let rel_stripped = esp_rel.trim_start_matches('/');
+    if rel_stripped.is_empty() {
+        return Err(BootctlError::InvalidBootContract(
+            "ESP relative path cannot point to ESP root".to_owned(),
+        ));
+    }
+    let mut cur = esp_dir.to_path_buf();
+    for comp in Path::new(rel_stripped).components() {
+        match comp {
+            std::path::Component::Normal(part) => {
+                cur.push(part);
+                if let Ok(meta) = fs::symlink_metadata(&cur) {
+                    if meta.file_type().is_symlink() {
+                        return Err(BootctlError::InvalidBootContract(format!(
+                            "refusing symlink in ESP path: {}",
+                            cur.display()
+                        )));
+                    }
+                }
+            }
+            _ => {
+                return Err(BootctlError::InvalidBootContract(format!(
+                    "unsafe ESP path component in {esp_rel:?}"
+                )));
+            }
+        }
+    }
+    Ok(cur)
 }
 
 /// Verify all artifacts referenced by `manifest` exist on `esp_dir` and match

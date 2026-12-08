@@ -1,4 +1,4 @@
-//! Pure, portable Landlock ABI v1..v5 bitmask definitions and rule-plan builder.
+//! Pure, portable Landlock ABI v1..v6+ bitmask definitions and rule-plan builder.
 //!
 //! Enforces defense-in-depth on top of `bwrap`:
 //! - Grants Read+Exec on `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, safe `$HOME` toolchains,
@@ -48,6 +48,10 @@ pub const LANDLOCK_ACCESS_FS_IOCTL_DEV: u64 = 1 << 15;
 pub const LANDLOCK_ACCESS_NET_BIND_TCP: u64 = 1 << 0;
 pub const LANDLOCK_ACCESS_NET_CONNECT_TCP: u64 = 1 << 1;
 
+// ABI v6+ IPC/signal scoping flags (Linux 6.12+, blocks host abstract Unix sockets & signals).
+pub const LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
+pub const LANDLOCK_SCOPE_SIGNAL: u64 = 1 << 1;
+
 /// Full ABI v1 filesystem access bitmask.
 pub const ABI_V1_FS_ALL: u64 = LANDLOCK_ACCESS_FS_EXECUTE
     | LANDLOCK_ACCESS_FS_WRITE_FILE
@@ -85,6 +89,16 @@ pub fn handled_access_fs_for_abi(abi_version: u32) -> u64 {
 pub fn handled_access_net_for_abi(abi_version: u32, offline: bool) -> u64 {
     if offline && abi_version >= 4 {
         LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP
+    } else {
+        0
+    }
+}
+
+/// Returns the Landlock ABI v6+ scope bitmask blocking cross-domain abstract Unix socket
+/// connections (even in online mode sharing the host network namespace) and cross-domain signals.
+pub fn handled_scope_for_abi(abi_version: u32) -> u64 {
+    if abi_version >= 6 {
+        LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL
     } else {
         0
     }

@@ -9,10 +9,16 @@ post_install() {
   chmod 0700 /etc/nullg-opbroker 2>/dev/null || true
   chown root:root /etc/nullg-opbroker/allowlist.toml 2>/dev/null || true
   chmod 0644 /etc/nullg-opbroker/allowlist.toml 2>/dev/null || true
+  if [[ -f /usr/bin/nullg-op-read ]]; then
+    chown root:nullg-opbroker /usr/bin/nullg-op-read 2>/dev/null || true
+    chmod 2755 /usr/bin/nullg-op-read 2>/dev/null || true
+  fi
   cat <<'EOF'
 ==> nullg-opbroker installed:
     - Unit files live in /usr/lib/systemd/system/nullg-opbroker.{socket,service}
       (ProtectProc=default, ProcSubset=pid, CAP_SYS_PTRACE with ptrace(2) blocked via ~@debug).
+    - Client binary /usr/bin/nullg-op-read set to 2755 root:nullg-opbroker
+      (fails closed under NoNewPrivs=1 inside nullg-confinement).
     - Remove any legacy /etc/systemd/system/nullg-opbroker.{socket,service} overrides before
       running `systemctl daemon-reload && systemctl enable --now nullg-opbroker.socket`.
 EOF

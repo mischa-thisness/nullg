@@ -220,12 +220,19 @@ impl<'a> PayloadReader<'a> {
         if len == 0 {
             return Ok(String::new());
         }
-        let padded = (len + 3) & !3;
-        if self.pos + padded > self.buf.len() {
+        if len > MAX_WAYLAND_MSG_BYTES {
+            return Err(WireError::Truncated);
+        }
+        let padded = len
+            .checked_add(3)
+            .map(|n| n & !3)
+            .ok_or(WireError::Truncated)?;
+        let end = self.pos.checked_add(padded).ok_or(WireError::Truncated)?;
+        if end > self.buf.len() {
             return Err(WireError::Truncated);
         }
         let raw = &self.buf[self.pos..self.pos + len];
-        self.pos += padded;
+        self.pos = end;
         if *raw.last().unwrap_or(&1) != 0 {
             return Err(WireError::InvalidString);
         }

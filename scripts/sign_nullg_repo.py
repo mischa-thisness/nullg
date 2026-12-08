@@ -66,6 +66,10 @@ def create_ephemeral_key(home: Path, passfile: Path) -> tuple[str, Path]:
     batch = (
         "Key-Type: eddsa\n"
         "Key-Curve: ed25519\n"
+        "Key-Usage: cert\n"
+        "Subkey-Type: eddsa\n"
+        "Subkey-Curve: ed25519\n"
+        "Subkey-Usage: sign\n"
         "Name-Real: NullG Ephemeral Dry-Run Signer\n"
         "Name-Email: 360525990+mischa-thisness@users.noreply.github.com\n"
         "Expire-Date: 1d\n"
@@ -82,6 +86,27 @@ def create_ephemeral_key(home: Path, passfile: Path) -> tuple[str, Path]:
     pub_bytes = run(*gpg, "--armor", "--export", fpr, capture=True).encode("utf-8")
     pub_path.write_bytes(pub_bytes)
     return fpr, pub_path
+
+
+def parse_gpg_fingerprints(colon_listing: str) -> list[str]:
+    return [line.split(":")[9] for line in colon_listing.splitlines() if line.startswith("fpr:")]
+
+
+def has_active_signing_secret_key(colon_listing: str) -> bool:
+    """Return True if at least one non-stub (`sec` or `ssb`, not `sec#`/`ssb#`) key has 's' capability."""
+    for line in colon_listing.splitlines():
+        fields = line.split(":")
+        if not fields:
+            continue
+        rec_type = fields[0]
+        if rec_type in ("sec", "ssb") and len(fields) > 14:
+            # Field 14 (0-indexed) is '#' when the secret key material is an offline stub.
+            if "#" in fields[14]:
+                continue
+            caps = fields[11]
+            if "s" in caps:
+                return True
+    return False
 
 
 def main() -> int:
@@ -117,9 +142,14 @@ def main() -> int:
     manifest_pkgs: list[dict] = []
     seen_names: set[str] = set()
 
-    with tempfile.TemporaryDirectory(prefix="nullg-sign-") as tmp:
+    with (
+        tempfile.TemporaryDirectory(prefix="nullg-sign-") as tmp,
+        tempfile.TemporaryDirectory(prefix="nullg-verify-") as vtmp,
+    ):
         home = Path(tmp)
         home.chmod(0o700)
+        verify_home = Path(vtmp)
+        verify_home.chmod(0o700)
         passfile = home / "passphrase"
 
         if args.ephemeral_dry_run:
@@ -158,13 +188,28 @@ def main() -> int:
             ]
             run(*gpg, "--import", input_bytes=creds["key"].encode("utf-8"))
             listing = run(*gpg, "--with-colons", "--list-secret-keys", capture=True)
-            secret_fprs = [
-                line.split(":")[9] for line in listing.splitlines() if line.startswith("fpr:")
-            ]
+            secret_fprs = parse_gpg_fingerprints(listing)
             if fingerprint not in secret_fprs:
                 raise SystemExit(
                     f"FAIL: imported signing key does not match committed fingerprint {fingerprint}"
                 )
+            if not has_active_signing_secret_key(listing):
+                raise SystemExit(
+                    f"FAIL: imported key {fingerprint} has no active signing secret key/subkey"
+                )
+
+        # Import ONLY the committed public key into an isolated verify-only keyring
+        # and assert its fingerprint matches before signing a single byte.
+        gpg_verify = ["gpg", "--no-options", "--homedir", str(verify_home), "--batch"]
+        run(*gpg_verify, "--import", str(public_key_path))
+        pub_listing = run(*gpg_verify, "--with-colons", "--list-keys", capture=True)
+        pub_fprs = parse_gpg_fingerprints(pub_listing)
+        if fingerprint not in pub_fprs:
+            raise SystemExit(
+                f"FAIL: committed public key {public_key_path} does not match fingerprint {fingerprint}"
+            )
+
+        sign_flags = ["--digest-algo", "SHA512", "--local-user", fingerprint]
 
         for pkg in packages:
             name = extract_pkgname(pkg)
@@ -175,8 +220,8 @@ def main() -> int:
             target = args.output / pkg.name.replace(":", "_")
             shutil.copyfile(pkg, target)
             sig = Path(f"{target}.sig")
-            run(*gpg, "--local-user", fingerprint, "--detach-sign", "--output", str(sig), str(target))
-            run(*gpg, "--verify", str(sig), str(target))
+            run(*gpg, *sign_flags, "--detach-sign", "--output", str(sig), str(target))
+            run(*gpg_verify, "--verify", str(sig), str(target))
             manifest_pkgs.append(
                 {
                     "name": name,
@@ -194,8 +239,8 @@ def main() -> int:
         for db_name in ("nullg.db.tar.gz", "nullg.files.tar.gz"):
             target = args.output / db_name
             sig = Path(f"{target}.sig")
-            run(*gpg, "--local-user", fingerprint, "--detach-sign", "--output", str(sig), str(target))
-            run(*gpg, "--verify", str(sig), str(target))
+            run(*gpg, *sign_flags, "--detach-sign", "--output", str(sig), str(target))
+            run(*gpg_verify, "--verify", str(sig), str(target))
             alias = args.output / db_name.removesuffix(".tar.gz")
             alias.unlink(missing_ok=True)
             shutil.copyfile(target, alias)
@@ -217,17 +262,17 @@ def main() -> int:
         manifest_sig = args.output / "manifest.json.sig"
         run(
             *gpg,
-            "--local-user",
-            fingerprint,
+            *sign_flags,
             "--detach-sign",
             "--output",
             str(manifest_sig),
             str(manifest_path),
         )
-        run(*gpg, "--verify", str(manifest_sig), str(manifest_path))
+        run(*gpg_verify, "--verify", str(manifest_sig), str(manifest_path))
 
         shutil.copyfile(public_key_path, args.output / "nullg.asc")
         subprocess.run(["gpgconf", "--homedir", str(home), "--kill", "gpg-agent"], check=False)
+        subprocess.run(["gpgconf", "--homedir", str(verify_home), "--kill", "gpg-agent"], check=False)
 
     print(
         f"PASS: prepared and verified {len(manifest_pkgs)} signed [nullg] "

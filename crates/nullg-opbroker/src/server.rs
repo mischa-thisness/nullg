@@ -3,7 +3,7 @@
 #[cfg(target_os = "linux")]
 mod linux_impl {
     use std::fs;
-    use std::io::{self, Write};
+    use std::io::{self, Read, Write};
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     use std::os::unix::io::AsRawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
@@ -11,7 +11,7 @@ mod linux_impl {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use crate::broker::{read_bounded_request_line, BrokerResponse, BrokerService};
     use crate::cli::ListenMode;
@@ -74,7 +74,14 @@ mod linux_impl {
                     if prev >= MAX_CONCURRENT_CONNS {
                         active.fetch_sub(1, Ordering::AcqRel);
                         let mut s = stream;
+                        let _ = s.set_write_timeout(Some(Duration::from_millis(250)));
                         let _ = BrokerResponse::Deny(DenyReason::RateLimited).write_wire(&mut s);
+                        let _ = s.shutdown(std::net::Shutdown::Write);
+                        // Drain any unread request bytes (bounded) so Linux AF_UNIX close()
+                        // delivers EOF cleanly instead of ECONNRESET wiping our ERR reply.
+                        let _ = s.set_nonblocking(true);
+                        let mut drain = [0u8; 512];
+                        let _ = s.read(&mut drain);
                         continue;
                     }
                     let svc = Arc::clone(&service);
@@ -102,34 +109,85 @@ mod linux_impl {
         }
     }
 
+    /// Wrapper enforcing a hard overall wall-clock read deadline across multiple `read()`
+    /// calls, defeating drip-feed slowloris attacks (e.g., 1 byte every 4s) that would
+    /// otherwise reset `SO_RCVTIMEO` on each syscall.
+    struct DeadlineStream<'a> {
+        stream: &'a mut UnixStream,
+        deadline: Instant,
+    }
+
+    impl Read for DeadlineStream<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let now = Instant::now();
+            if now >= self.deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "overall request deadline exceeded",
+                ));
+            }
+            let remaining = self.deadline.saturating_duration_since(now);
+            let _ = self.stream.set_read_timeout(Some(remaining));
+            self.stream.read(buf)
+        }
+    }
+
     /// Handles a single accepted Linux `UnixStream` using `SO_PEERCRED` + `/proc/<pid>/*`.
-    pub fn handle_stream<F, C, W>(mut stream: UnixStream, service: &BrokerService<F, C, W>)
+    pub fn handle_stream<F, C, W>(stream: UnixStream, service: &BrokerService<F, C, W>)
     where
         F: SecretFetcher,
         C: Clock,
         W: Write + Send,
     {
+        handle_stream_with_timeout(stream, service, STREAM_IO_TIMEOUT);
+    }
+
+    /// Handles a single accepted Linux `UnixStream` with an explicit total wall-clock I/O deadline.
+    pub fn handle_stream_with_timeout<F, C, W>(
+        mut stream: UnixStream,
+        service: &BrokerService<F, C, W>,
+        io_timeout: Duration,
+    ) where
+        F: SecretFetcher,
+        C: Clock,
+        W: Write + Send,
+    {
         let _ = set_cloexec(stream.as_raw_fd());
-        let _ = stream.set_read_timeout(Some(STREAM_IO_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(STREAM_IO_TIMEOUT));
+        let _ = stream.set_read_timeout(Some(io_timeout));
+        let _ = stream.set_write_timeout(Some(io_timeout));
 
         // Capture peer credentials & /proc snapshot immediately while peer holds socket open.
         let peer_info = peer_credentials(stream.as_raw_fd())
             .ok()
             .map(inspect_linux_peer);
 
-        let response = match read_bounded_request_line(&mut stream) {
+        let deadline = Instant::now() + io_timeout;
+        let read_res = {
+            let mut deadline_reader = DeadlineStream {
+                stream: &mut stream,
+                deadline,
+            };
+            read_bounded_request_line(&mut deadline_reader)
+        };
+
+        let response = match read_res {
             Ok(raw_line) => service.handle_request(peer_info.as_ref(), &raw_line),
             Err(reason) => {
-                // Route malformed lines through handle_request so an audit record is still emitted.
+                // Route malformed/timed-out lines through handle_request so an audit record is emitted.
                 let _ = reason;
                 service.handle_request(peer_info.as_ref(), b"")
             }
         };
 
         let _ = response.write_wire(&mut stream);
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        // Drain any remaining unread bytes (e.g., after oversized/malformed request rejection)
+        // so Linux AF_UNIX close() delivers clean EOF rather than ECONNRESET to the peer.
+        let _ = stream.set_nonblocking(true);
+        let mut drain = [0u8; 512];
+        let _ = stream.read(&mut drain);
     }
 }
 
 #[cfg(target_os = "linux")]
-pub use linux_impl::{bind_listener, handle_stream, serve_until};
+pub use linux_impl::{bind_listener, handle_stream, handle_stream_with_timeout, serve_until};

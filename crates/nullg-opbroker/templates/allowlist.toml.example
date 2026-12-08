@@ -52,7 +52,7 @@ name = "example-desktop-helper"
 allowed_uids = [1000]
 allowed_gids = [1000]
 allowed_exes = [
-    "/usr/local/bin/nullg-op-helper",
+    "/usr/bin/nullg-op-read",
 ]
 allowed_refs = [
     "op://ExampleVault/git-signing/token",

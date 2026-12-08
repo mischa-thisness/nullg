@@ -11,6 +11,10 @@ description = "Stable-Rust _opbroker Unix socket 1Password secret broker daemon 
 name = "nullg-opbroker"
 path = "src/main.rs"
 
+[[bin]]
+name = "nullg-op-read"
+path = "src/bin/nullg-op-read.rs"
+
 [dependencies]
 zeroize = "1"
 

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# NullG v3.2 — Atomic Limine EFI Binary Refresh Hook (Coexists with aurora-boot)
+#
+# Refreshes ESP/EFI/BOOT/BOOTAA64.EFI strictly on `limine` package upgrades when
+# `nullg-bootctl` owns the ESP (`ESP/NullG/state.json` exists).
+# NEVER overwrites ESP/limine.conf, NEVER duplicates kernels into ESP/Aurora/limine/,
+# and NEVER touches Stage 2 firmware (ESP/m1n1/boot.bin*).
+
+set -euo pipefail
+
+ESP="${ESP:-/boot/efi}"
+SRC="${NULLG_LIMINE_EFI_SRC:-/usr/share/limine/BOOTAA64.EFI}"
+DST="${ESP}/EFI/BOOT/BOOTAA64.EFI"
+
+# No-op unless nullg-bootctl owns the ESP and Limine binary is installed.
+[[ -f "${ESP}/NullG/state.json" ]] || exit 0
+[[ -f "${SRC}" ]] || exit 0
+
+if [[ -f "${DST}" ]] && cmp -s "${SRC}" "${DST}"; then
+  exit 0
+fi
+
+install -d -m0755 "${ESP}/EFI/BOOT"
+install -m0644 "${SRC}" "${DST}.new"
+sync "${DST}.new"
+mv -f "${DST}.new" "${DST}"
+sync "${ESP}/EFI/BOOT"
+echo "nullg-limine-efi-sync: updated ${DST} atomically (limine.conf and m1n1/ untouched)"

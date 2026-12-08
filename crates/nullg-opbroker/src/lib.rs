@@ -12,6 +12,7 @@
 pub mod audit;
 pub mod broker;
 pub mod cli;
+pub mod client;
 #[cfg(target_os = "linux")]
 pub mod linux_sys;
 pub mod op_runner;

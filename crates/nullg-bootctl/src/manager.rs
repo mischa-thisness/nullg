@@ -169,10 +169,19 @@ impl<S: SystemOps> BootManager<S> {
         verify_trial_artifacts: bool,
     ) -> Result<(EspCoordinatorState, Vec<GenerationManifest>, BootSystemState, Stage2Status), BootctlError>
     {
-        let state_raw = fs::read_to_string(self.state_json_path()).map_err(|e| {
+        let state_path = self.state_json_path();
+        if let Ok(meta) = fs::symlink_metadata(&state_path) {
+            if meta.file_type().is_symlink() {
+                return Err(BootctlError::InvalidBootContract(format!(
+                    "refusing symlink state.json at {}",
+                    state_path.display()
+                )));
+            }
+        }
+        let state_raw = fs::read_to_string(&state_path).map_err(|e| {
             BootctlError::Schema(format!(
                 "failed to read {}: {e}",
-                self.state_json_path().display()
+                state_path.display()
             ))
         })?;
         let coord: EspCoordinatorState = serde_json::from_str(&state_raw)
@@ -187,10 +196,27 @@ impl<S: SystemOps> BootManager<S> {
                 let Some(name_str) = name.to_str() else {
                     continue;
                 };
-                if !name_str.starts_with("gen-") || !entry.path().is_dir() {
+                if !name_str.starts_with("gen-") {
+                    continue;
+                }
+                if entry.file_type()?.is_symlink() {
+                    return Err(BootctlError::InvalidBootContract(format!(
+                        "refusing symlink generation directory {}",
+                        entry.path().display()
+                    )));
+                }
+                if !entry.path().is_dir() {
                     continue;
                 }
                 let mf_path = entry.path().join("manifest.json");
+                if let Ok(meta) = fs::symlink_metadata(&mf_path) {
+                    if meta.file_type().is_symlink() {
+                        return Err(BootctlError::InvalidBootContract(format!(
+                            "refusing symlink manifest.json at {}",
+                            mf_path.display()
+                        )));
+                    }
+                }
                 if !mf_path.is_file() {
                     continue;
                 }
@@ -360,11 +386,11 @@ impl<S: SystemOps> BootManager<S> {
         let title = req.title_override.clone().unwrap_or_else(|| {
             if req.root_ro {
                 format!(
-                    "NullG Gen {new_gen_id:04} (pending_trial, RO snapshot #{})",
+                    "NullG Gen {new_gen_id:04} Pending Trial RO Snap {}",
                     req.snapper_id
                 )
             } else {
-                format!("NullG Gen {new_gen_id:04} (pending_trial, RW root)")
+                format!("NullG Gen {new_gen_id:04} Pending Trial RW")
             }
         });
         let entry_id = limine_entry_id(&title);
@@ -433,31 +459,38 @@ impl<S: SystemOps> BootManager<S> {
             .find(|&gid| !after_policy.slots.iter().any(|s| s.occupied && s.generation_id == gid));
 
         // Copy & SHA-256 hash staged artifacts atomically onto ESP.
+        // Clean up the orphaned new generation directory if any copy/verify step fails
+        // before state.json / limine.conf is persisted.
         let gen_dir_abs = self.esp_dir.join("NullG").join(gen_dir_name(new_gen_id));
-        match req.protocol {
-            ManifestProtocol::Linux => {
-                let (_, img_sha) = atomic_copy_and_hash(
-                    req.kernel_src.as_deref().expect("checked above"),
-                    &gen_dir_abs.join("Image"),
-                )?;
-                let (_, initrd_sha) = atomic_copy_and_hash(
-                    req.initramfs_src.as_deref().expect("checked above"),
-                    &gen_dir_abs.join("initramfs.img"),
-                )?;
-                new_manifest.esp_image_sha256 = Some(img_sha);
-                new_manifest.esp_initramfs_sha256 = Some(initrd_sha);
+        let copy_and_verify = (|| -> Result<(), BootctlError> {
+            match req.protocol {
+                ManifestProtocol::Linux => {
+                    let (_, img_sha) = atomic_copy_and_hash(
+                        req.kernel_src.as_deref().expect("checked above"),
+                        &gen_dir_abs.join("Image"),
+                    )?;
+                    let (_, initrd_sha) = atomic_copy_and_hash(
+                        req.initramfs_src.as_deref().expect("checked above"),
+                        &gen_dir_abs.join("initramfs.img"),
+                    )?;
+                    new_manifest.esp_image_sha256 = Some(img_sha);
+                    new_manifest.esp_initramfs_sha256 = Some(initrd_sha);
+                }
+                ManifestProtocol::Efi => {
+                    let (_, uki_sha) = atomic_copy_and_hash(
+                        req.uki_src.as_deref().expect("checked above"),
+                        &gen_dir_abs.join("linux.efi"),
+                    )?;
+                    new_manifest.esp_uki_sha256 = Some(uki_sha);
+                }
             }
-            ManifestProtocol::Efi => {
-                let (_, uki_sha) = atomic_copy_and_hash(
-                    req.uki_src.as_deref().expect("checked above"),
-                    &gen_dir_abs.join("linux.efi"),
-                )?;
-                new_manifest.esp_uki_sha256 = Some(uki_sha);
-            }
+            verify_manifest_artifacts(&self.esp_dir, &new_manifest)?;
+            Ok(())
+        })();
+        if let Err(err) = copy_and_verify {
+            let _ = remove_generation_dir_safely(&self.esp_dir, new_gen_id);
+            return Err(err);
         }
-
-        // Read-back SHA-256 verification before exposing in limine.conf / state.json.
-        verify_manifest_artifacts(&self.esp_dir, &new_manifest)?;
 
         let mut all_manifests = existing_manifests;
         all_manifests.push(new_manifest);
@@ -571,15 +604,20 @@ impl<S: SystemOps> BootManager<S> {
         let (next_coord, mut retained_manifests) =
             from_policy_state(&after_policy, &existing_manifests, Some(&now));
 
-        // Update promoted generation title/ID cleanly if it carried `(pending_trial, ...)`.
+        // Update promoted generation title/ID cleanly if it carried pending-trial wording.
         for mf in &mut retained_manifests {
-            if mf.generation_id == booted_gen_id
-                && mf.limine_entry_title.contains("pending_trial")
-            {
-                mf.limine_entry_title = mf
-                    .limine_entry_title
-                    .replace("pending_trial", "confirmed");
-                mf.limine_entry_id = limine_entry_id(&mf.limine_entry_title);
+            if mf.generation_id == booted_gen_id {
+                if mf.limine_entry_title.contains("Pending Trial") {
+                    mf.limine_entry_title = mf
+                        .limine_entry_title
+                        .replace("Pending Trial", "Confirmed");
+                    mf.limine_entry_id = limine_entry_id(&mf.limine_entry_title);
+                } else if mf.limine_entry_title.contains("pending_trial") {
+                    mf.limine_entry_title = mf
+                        .limine_entry_title
+                        .replace("pending_trial", "confirmed");
+                    mf.limine_entry_id = limine_entry_id(&mf.limine_entry_title);
+                }
             }
         }
 
@@ -592,9 +630,17 @@ impl<S: SystemOps> BootManager<S> {
 
         let _ = self.sys.oneshot_clear();
 
+        // Re-clean FAT dirty bit after atomic ESP writes so ESP stays spotless.
+        let post_fsck = self.sys.run_fsck_vfat(&self.esp_dir)?;
+        if !fsck_vfat_exit_ok(post_fsck) {
+            return Err(BootctlError::FsckFailed {
+                exit_code: post_fsck,
+            });
+        }
+
         Ok(ConfirmResult {
             confirmed_generation_id: booted_gen_id,
-            fsck_exit_code: fsck_code,
+            fsck_exit_code: post_fsck,
         })
     }
 
@@ -639,6 +685,24 @@ impl<S: SystemOps> BootManager<S> {
             active_confirmed_generation_id: after_policy.active_confirmed_gen,
             fsck_exit_code: fsck_code,
         })
+    }
+
+    /// Re-render `ESP/limine.conf` deterministically from verified `ESP/NullG/`
+    /// state & manifests without staging or pruning any generation.
+    pub fn sync_limine(&self) -> Result<u32, BootctlError> {
+        let (_coord, manifests, policy, _stage2) = self.load_state_and_manifests(true)?;
+        if !state_well_formed(&policy) {
+            return Err(BootctlError::Policy(PolicyError::InvalidState));
+        }
+        let rendered = render_limine_conf(&policy, &manifests, &LimineRenderOptions::default())?;
+        atomic_write_file(&self.limine_conf_path(), rendered.content.as_bytes())?;
+        let fsck_code = self.sys.run_fsck_vfat(&self.esp_dir)?;
+        if !fsck_vfat_exit_ok(fsck_code) {
+            return Err(BootctlError::FsckFailed {
+                exit_code: fsck_code,
+            });
+        }
+        Ok(rendered.default_generation_id)
     }
 
     /// Prune one safe GC victim selected strictly by `boot_policy_core::select_gc_victim`.
@@ -689,6 +753,16 @@ impl<S: SystemOps> BootManager<S> {
             return Err(BootctlError::Policy(PolicyError::InvalidState));
         }
 
+        let root_uuid = if req.root_uuid.trim().is_empty() {
+            self.sys.detect_root_uuid().ok_or_else(|| {
+                BootctlError::InvalidBootContract(
+                    "root_uuid not specified and could not be auto-detected".to_owned(),
+                )
+            })?
+        } else {
+            req.root_uuid.clone()
+        };
+
         // 1. Pre-update RO Snapper snapshot
         let snap_desc = format!("nullg-update-pre-{}", req.pkgbase);
         let snapper_id = self.sys.create_ro_snapshot(&snap_desc)?;
@@ -703,10 +777,13 @@ impl<S: SystemOps> BootManager<S> {
             self.sys.run_pacman_update()?;
         }
 
-        // 3. Resolve lockstep kernel release and /boot artifacts
+        // 3. Resolve lockstep kernel release (preferring newly installed pkgbase release)
         let kernel_release = match &req.kernel_release_override {
             Some(rel) => rel.clone(),
-            None => self.sys.running_kernel_release()?,
+            None => match self.sys.installed_kernel_release(&req.pkgbase) {
+                Some(installed) => installed,
+                None => self.sys.running_kernel_release()?,
+            },
         };
         if !self.sys.kernel_modules_exist(&kernel_release) {
             return Err(BootctlError::IntegrityFailed(format!(
@@ -734,7 +811,7 @@ impl<S: SystemOps> BootManager<S> {
             kernel_src,
             initramfs_src,
             uki_src,
-            root_uuid: req.root_uuid.clone(),
+            root_uuid,
             snapper_id,
             root_ro: req.root_ro,
             extra_cmdline: req.extra_cmdline.clone(),

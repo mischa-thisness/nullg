@@ -901,3 +901,524 @@ allowed_refs = ["op://LiveVault/ci/token"]
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn nullg_op_read_cli_and_wire_client_edge_cases() {
+    use std::io::{Cursor, Read, Write};
+    use nullg_opbroker::client::{
+        exchange_wire, parse_client_args, ClientCliAction, ClientError, DEFAULT_CLIENT_TIMEOUT_MS,
+        DEFAULT_SOCKET_PATH, MAX_CLIENT_HEADER_BYTES, MAX_CLIENT_PAYLOAD_BYTES,
+    };
+
+    // 1. CLI parsing coverage: --check, --socket, --timeout-ms, -V, -h, and error paths.
+    assert_eq!(
+        parse_client_args(["-V"]).unwrap(),
+        ClientCliAction::PrintVersion
+    );
+    assert_eq!(
+        parse_client_args(["--version"]).unwrap(),
+        ClientCliAction::PrintVersion
+    );
+    assert_eq!(parse_client_args(["-h"]).unwrap(), ClientCliAction::PrintHelp);
+    assert_eq!(
+        parse_client_args(["--help"]).unwrap(),
+        ClientCliAction::PrintHelp
+    );
+
+    match parse_client_args([
+        "--check",
+        "--socket",
+        "/tmp/test.sock",
+        "--timeout-ms=2500",
+        "op://Bot/Probe/status",
+    ])
+    .unwrap()
+    {
+        ClientCliAction::Run(cfg) => {
+            assert!(cfg.check_only);
+            assert_eq!(cfg.socket, PathBuf::from("/tmp/test.sock"));
+            assert_eq!(cfg.timeout_ms, 2500);
+            assert_eq!(cfg.secret_ref, "op://Bot/Probe/status");
+        }
+        other => panic!("unexpected action: {other:?}"),
+    }
+
+    match parse_client_args(["op://Bot/Probe/status"]).unwrap() {
+        ClientCliAction::Run(cfg) => {
+            assert!(!cfg.check_only);
+            assert_eq!(cfg.socket, PathBuf::from(DEFAULT_SOCKET_PATH));
+            assert_eq!(cfg.timeout_ms, DEFAULT_CLIENT_TIMEOUT_MS);
+        }
+        other => panic!("unexpected action: {other:?}"),
+    }
+
+    assert!(parse_client_args::<[&str; 0], &str>([]).is_err());
+    assert!(parse_client_args(["--timeout-ms", "0", "op://V/I/f"]).is_err());
+    assert!(parse_client_args(["--timeout-ms", "abc", "op://V/I/f"]).is_err());
+    assert!(parse_client_args(["--unknown", "op://V/I/f"]).is_err());
+    assert!(parse_client_args(["op://V/I/f", "op://V/I/g"]).is_err());
+
+    struct MockStream {
+        written: Vec<u8>,
+        response: Cursor<Vec<u8>>,
+    }
+    impl MockStream {
+        fn new(resp: Vec<u8>) -> Self {
+            Self {
+                written: Vec::new(),
+                response: Cursor::new(resp),
+            }
+        }
+    }
+    impl Read for MockStream {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.response.read(buf)
+        }
+    }
+    impl Write for MockStream {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // 2. OK response round-trip.
+    let mut ok_stream = MockStream::new(
+        format!(
+            "OK {}\n{}",
+            SECRET_PAYLOAD_SENTINEL.len(),
+            SECRET_PAYLOAD_SENTINEL
+        )
+        .into_bytes(),
+    );
+    let sec = exchange_wire(&mut ok_stream, "op://Bot/Probe/status").expect("OK response");
+    assert_eq!(ok_stream.written, b"READ op://Bot/Probe/status\n");
+    assert_eq!(sec.as_bytes(), SECRET_PAYLOAD_SENTINEL.as_bytes());
+    assert!(!format!("{sec:?}").contains(SECRET_PAYLOAD_SENTINEL));
+
+    // 3. ERR response.
+    let mut err_stream = MockStream::new(b"ERR denied_allowlist not allowlisted\n".to_vec());
+    match exchange_wire(&mut err_stream, "op://Bot/Other/field").unwrap_err() {
+        ClientError::BrokerDenied { code, message } => {
+            assert_eq!(code, "denied_allowlist");
+            assert_eq!(message, "not allowlisted");
+        }
+        other => panic!("expected BrokerDenied, got {other:?}"),
+    }
+
+    // 4. Truncated payload fails closed with zero secret leakage in error formatting.
+    let mut trunc_stream = MockStream::new(b"OK 64\nPARTIAL_SECRET_BYTES".to_vec());
+    let trunc_err = exchange_wire(&mut trunc_stream, "op://Bot/Probe/status").unwrap_err();
+    assert!(matches!(
+        trunc_err,
+        ClientError::TruncatedPayload {
+            expected: 64,
+            actual: 20
+        }
+    ));
+    assert!(!trunc_err.to_string().contains("PARTIAL_SECRET_BYTES"));
+
+    // 5. Oversized length header (> 65536) rejected before allocating.
+    let mut big_stream = MockStream::new(format!("OK {}\n", MAX_CLIENT_PAYLOAD_BYTES + 1).into_bytes());
+    assert!(matches!(
+        exchange_wire(&mut big_stream, "op://Bot/Probe/status").unwrap_err(),
+        ClientError::OversizedPayload { declared, max }
+            if declared == MAX_CLIENT_PAYLOAD_BYTES + 1 && max == MAX_CLIENT_PAYLOAD_BYTES
+    ));
+
+    // 6. Malformed & unterminated headers fail closed.
+    for bad_hdr in [
+        b"".to_vec(),
+        b"OK -5\n".to_vec(),
+        b"OK notanumber\n".to_vec(),
+        b"GARBAGE SECRET_LEAK_GUARD\n".to_vec(),
+        vec![b'A'; MAX_CLIENT_HEADER_BYTES + 32],
+    ] {
+        let mut s = MockStream::new(bad_hdr);
+        let e = exchange_wire(&mut s, "op://Bot/Probe/status").unwrap_err();
+        assert!(matches!(e, ClientError::MalformedHeader));
+        assert!(!e.to_string().contains("SECRET_LEAK_GUARD"));
+    }
+
+    // 7. Newline smuggling rejected before touching the wire.
+    let mut smuggle = MockStream::new(b"OK 2\nhi".to_vec());
+    assert!(matches!(
+        exchange_wire(&mut smuggle, "op://V/I/f\nREAD op://V/I/g").unwrap_err(),
+        ClientError::InvalidRef(_)
+    ));
+    assert!(smuggle.written.is_empty());
+
+    // 8. Binary --version / --help / bad-arg smoke.
+    let read_bin = env!("CARGO_BIN_EXE_nullg-op-read");
+    let ver = std::process::Command::new(read_bin)
+        .arg("--version")
+        .output()
+        .expect("spawn nullg-op-read --version");
+    assert!(ver.status.success());
+    assert!(String::from_utf8_lossy(&ver.stdout).starts_with("nullg-op-read "));
+
+    let help = std::process::Command::new(read_bin)
+        .arg("--help")
+        .output()
+        .expect("spawn nullg-op-read --help");
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--timeout-ms"));
+
+    let missing = std::process::Command::new(read_bin)
+        .output()
+        .expect("spawn nullg-op-read with no args");
+    assert_eq!(missing.status.code(), Some(2));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn live_linux_nullg_op_read_binary_ok_check_err_truncated_oversized_and_timeout() {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::net::UnixListener;
+    use std::process::Command;
+    use std::sync::atomic::AtomicBool;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use nullg_opbroker::cli::ListenMode;
+    use nullg_opbroker::op_runner::OpCliFetcher;
+    use nullg_opbroker::peer::read_self_namespaces;
+    use nullg_opbroker::ratelimit::SystemClock;
+    use nullg_opbroker::server::{bind_listener, serve_until};
+
+    let dir = unique_temp_dir("op-read-live");
+    let sock_path = dir.join("broker.sock");
+    let fake_op = dir.join("fake-op.sh");
+    let read_bin = PathBuf::from(env!("CARGO_BIN_EXE_nullg-op-read"));
+    let read_bin_canon = fs::canonicalize(&read_bin)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    let script = format!(
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"read\" ] && [ \"$2\" = \"--no-newline\" ] && [ \"$3\" = \"op://Bot/Probe/status\" ]; then\n\
+           printf '%s' '{SECRET_PAYLOAD_SENTINEL}'\n\
+           exit 0\n\
+         fi\n\
+         exit 1\n"
+    );
+    fs::write(&fake_op, script).unwrap();
+    fs::set_permissions(&fake_op, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let self_meta = fs::metadata("/proc/self").unwrap();
+    let uid = self_meta.uid();
+    let gid = self_meta.gid();
+    let self_cgroup = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let self_in_container_cg = is_confined_cgroup(&self_cgroup, &[]);
+    let self_nnp = fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| parse_proc_status_no_new_privs(&s))
+        .unwrap_or(false);
+
+    let policy_toml = format!(
+        r#"
+[policy]
+allow_root_peer = {allow_root}
+reject_no_new_privs = {reject_nnp}
+require_peer_exe = true
+require_peer_cgroup = {req_cg}
+require_matching_namespaces = true
+
+[rate_limit]
+requests_per_minute = 30
+burst = 10
+
+[[rules]]
+name = "nullg-op-read-bin"
+allowed_uids = [{uid}]
+allowed_gids = [{gid}]
+allowed_exes = ["{read_bin_canon}"]
+allowed_refs = ["op://Bot/Probe/status"]
+"#,
+        allow_root = uid == 0,
+        reject_nnp = !self_nnp,
+        req_cg = !self_in_container_cg,
+    );
+
+    let cfg = parse_allowlist_toml(&policy_toml).unwrap();
+    let token = SecretString::new(SERVICE_TOKEN_SENTINEL.to_owned()).unwrap();
+    let fetcher = OpCliFetcher::new(fake_op, Duration::from_secs(5), 4096);
+    let listener = bind_listener(&ListenMode::DirectSocket(sock_path.clone())).unwrap();
+    let service = Arc::new(
+        BrokerService::new(
+            cfg,
+            token,
+            read_self_namespaces(),
+            fetcher,
+            SystemClock::new(),
+            Vec::<u8>::new(),
+        )
+        .unwrap(),
+    );
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown_srv = Arc::clone(&shutdown);
+    let srv = thread::spawn(move || serve_until(listener, service, shutdown_srv).unwrap());
+
+    // 1. Live OK fetch via nullg-op-read binary.
+    let ok_out = Command::new(&read_bin)
+        .arg("--socket")
+        .arg(&sock_path)
+        .arg("op://Bot/Probe/status")
+        .output()
+        .expect("run nullg-op-read OK");
+    assert!(
+        ok_out.status.success(),
+        "expected OK, stderr={}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    assert_eq!(ok_out.stdout, SECRET_PAYLOAD_SENTINEL.as_bytes());
+
+    // 2. Live --check mode: exits 0, reports length, prints ZERO secret bytes.
+    let chk_out = Command::new(&read_bin)
+        .arg("--socket")
+        .arg(&sock_path)
+        .arg("--check")
+        .arg("op://Bot/Probe/status")
+        .output()
+        .expect("run nullg-op-read --check");
+    assert!(chk_out.status.success());
+    let chk_stdout = String::from_utf8_lossy(&chk_out.stdout);
+    assert!(chk_stdout.contains(&format!("OK ({} bytes", SECRET_PAYLOAD_SENTINEL.len())));
+    assert!(!chk_stdout.contains(SECRET_PAYLOAD_SENTINEL));
+    assert!(!String::from_utf8_lossy(&chk_out.stderr).contains(SECRET_PAYLOAD_SENTINEL));
+
+    // 3. Live ERR response for unlisted ref.
+    let err_out = Command::new(&read_bin)
+        .arg("--socket")
+        .arg(&sock_path)
+        .arg("op://Bot/Unlisted/secret")
+        .output()
+        .expect("run nullg-op-read ERR");
+    assert!(!err_out.status.success());
+    assert!(err_out.stdout.is_empty());
+    let err_stderr = String::from_utf8_lossy(&err_out.stderr);
+    assert!(err_stderr.contains("ERR denied_allowlist"));
+    assert!(!err_stderr.contains(SECRET_PAYLOAD_SENTINEL));
+
+    shutdown.store(true, Ordering::SeqCst);
+    srv.join().unwrap();
+
+    // 4. Faulty mock Unix server scenarios: truncated payload, oversized length (>65536), timeout.
+    let run_mock_case = |name: &str, response: Option<&'static [u8]>, hold_ms: u64, timeout_ms: u64| {
+        let mock_sock = dir.join(format!("mock-{name}.sock"));
+        let mock_listener = UnixListener::bind(&mock_sock).unwrap();
+        let h = thread::spawn(move || {
+            let (mut s, _) = mock_listener.accept().unwrap();
+            let mut req_buf = [0u8; 256];
+            let _ = s.read(&mut req_buf);
+            if let Some(bytes) = response {
+                let _ = s.write_all(bytes);
+                let _ = s.flush();
+            }
+            if hold_ms > 0 {
+                thread::sleep(Duration::from_millis(hold_ms));
+            }
+        });
+        let started = Instant::now();
+        let out = Command::new(&read_bin)
+            .arg("--socket")
+            .arg(&mock_sock)
+            .arg("--timeout-ms")
+            .arg(timeout_ms.to_string())
+            .arg("op://Bot/Probe/status")
+            .output()
+            .expect("run nullg-op-read against mock");
+        let elapsed = started.elapsed();
+        h.join().unwrap();
+        (out, elapsed)
+    };
+
+    // 4a. Truncated payload
+    let (trunc_out, _) = run_mock_case("trunc", Some(b"OK 64\nPARTIAL_LEAK_GUARD"), 0, 2000);
+    assert!(!trunc_out.status.success());
+    assert!(trunc_out.stdout.is_empty());
+    let trunc_err = String::from_utf8_lossy(&trunc_out.stderr);
+    assert!(trunc_err.contains("truncated"));
+    assert!(!trunc_err.contains("PARTIAL_LEAK_GUARD"));
+
+    // 4b. Oversized length header (> 65536)
+    let (big_out, _) = run_mock_case("oversized", Some(b"OK 65537\n"), 0, 2000);
+    assert!(!big_out.status.success());
+    assert!(big_out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&big_out.stderr).contains("oversized"));
+
+    // 4c. Timeout against silent slowloris server
+    let (to_out, to_elapsed) = run_mock_case("timeout", None, 800, 150);
+    assert!(!to_out.status.success());
+    assert!(to_out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&to_out.stderr).contains("timed out"));
+    assert!(
+        to_elapsed < Duration::from_secs(3),
+        "client timeout took too long: {to_elapsed:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn live_linux_opbroker_concurrency_32_clients_and_drip_slowloris_defense() {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::net::UnixStream;
+    use std::sync::atomic::AtomicBool;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use nullg_opbroker::cli::ListenMode;
+    use nullg_opbroker::peer::read_self_namespaces;
+    use nullg_opbroker::ratelimit::SystemClock;
+    use nullg_opbroker::server::{bind_listener, handle_stream_with_timeout, serve_until};
+
+    let dir = unique_temp_dir("opbroker-stress");
+    let sock_path = dir.join("broker.sock");
+
+    let self_exe = fs::read_link("/proc/self/exe")
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let self_meta = fs::metadata("/proc/self").unwrap();
+    let uid = self_meta.uid();
+    let gid = self_meta.gid();
+    let self_cgroup = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let self_in_container_cg = is_confined_cgroup(&self_cgroup, &[]);
+    let self_nnp = fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| parse_proc_status_no_new_privs(&s))
+        .unwrap_or(false);
+
+    let policy_toml = format!(
+        r#"
+[policy]
+allow_root_peer = {allow_root}
+reject_no_new_privs = {reject_nnp}
+require_peer_exe = true
+require_peer_cgroup = {req_cg}
+require_matching_namespaces = true
+
+[rate_limit]
+requests_per_minute = 600
+burst = 64
+
+[[rules]]
+name = "stress-runner"
+allowed_uids = [{uid}]
+allowed_gids = [{gid}]
+allowed_exes = ["{self_exe}"]
+allowed_refs = ["op://StressVault/item/field"]
+"#,
+        allow_root = uid == 0,
+        reject_nnp = !self_nnp,
+        req_cg = !self_in_container_cg,
+    );
+
+    let cfg = parse_allowlist_toml(&policy_toml).unwrap();
+    let token = SecretString::new(SERVICE_TOKEN_SENTINEL.to_owned()).unwrap();
+    let fetcher = MockFetcher::with_secret(
+        "op://StressVault/item/field",
+        SECRET_PAYLOAD_SENTINEL.as_bytes(),
+    );
+    let listener = bind_listener(&ListenMode::DirectSocket(sock_path.clone())).unwrap();
+    let service = Arc::new(
+        BrokerService::new(
+            cfg,
+            token,
+            read_self_namespaces(),
+            fetcher,
+            SystemClock::new(),
+            Vec::<u8>::new(),
+        )
+        .unwrap(),
+    );
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown_srv = Arc::clone(&shutdown);
+    let svc_for_srv = Arc::clone(&service);
+    let srv = thread::spawn(move || serve_until(listener, svc_for_srv, shutdown_srv).unwrap());
+
+    // 1. Open 10 half-open slowloris connections (< MAX_CONCURRENT_CONNS=16) and simultaneously
+    //    fire 32 concurrent legitimate callers -> legitimate callers MUST NOT starve!
+    let mut slowloris_conns = Vec::new();
+    for _ in 0..10 {
+        let mut s = UnixStream::connect(&sock_path).unwrap();
+        s.write_all(b"READ op://").unwrap(); // intentionally omit '\n'
+        slowloris_conns.push(s);
+    }
+
+    let handles: Vec<_> = (0..32)
+        .map(|_| {
+            let sp = sock_path.clone();
+            thread::spawn(move || {
+                let mut s = UnixStream::connect(&sp).unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                s.write_all(b"READ op://StressVault/item/field\n").unwrap();
+                let mut resp = String::new();
+                s.read_to_string(&mut resp).unwrap();
+                resp
+            })
+        })
+        .collect();
+
+    let mut allowed = 0usize;
+    let mut rate_limited = 0usize;
+    for h in handles {
+        let resp = h.join().unwrap();
+        if resp.starts_with("OK ") {
+            allowed += 1;
+        } else if resp.starts_with("ERR denied_rate_limit ") {
+            rate_limited += 1;
+        } else {
+            panic!("unexpected stress response: {resp:?}");
+        }
+    }
+    assert!(
+        allowed >= 1,
+        "legitimate callers must never starve under partial slowloris (allowed={allowed}, rl={rate_limited})"
+    );
+    assert_eq!(allowed + rate_limited, 32);
+
+    // Drop half-open slowloris connections cleanly and shut down accept loop.
+    drop(slowloris_conns);
+    shutdown.store(true, Ordering::SeqCst);
+    srv.join().unwrap();
+
+    // 2. Drip-feed slowloris defense: sending 1 byte every 80ms MUST hit overall 300ms deadline
+    //    (defeating SO_RCVTIMEO reset bypass!).
+    let (server_end, mut client_end) = UnixStream::pair().unwrap();
+    let svc_drip = Arc::clone(&service);
+    let drip_srv = thread::spawn(move || {
+        handle_stream_with_timeout(server_end, &svc_drip, Duration::from_millis(300));
+    });
+
+    let started = Instant::now();
+    for _ in 0..15 {
+        if client_end.write_all(b"a").is_err() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(80));
+    }
+    let mut drip_resp = String::new();
+    let _ = client_end.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = client_end.read_to_string(&mut drip_resp);
+    drip_srv.join().unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        drip_resp.starts_with("ERR denied_request_malformed "),
+        "drip-feed slowloris must fail closed; got {drip_resp:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "drip-feed slowloris should terminate near 300ms deadline, took {elapsed:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

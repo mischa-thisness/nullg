@@ -120,6 +120,11 @@ impl SecretBytes {
         }
     }
 
+    /// Wraps an already-zeroizing byte buffer without cloning.
+    pub fn from_zeroizing(inner: Zeroizing<Vec<u8>>) -> Self {
+        Self { inner }
+    }
+
     /// Exposes the secret bytes strictly for writing to an authorized client Unix socket.
     #[inline]
     pub fn as_bytes(&self) -> &[u8] {

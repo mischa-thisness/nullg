@@ -3,7 +3,7 @@
 
 pkgname=nullg-confinement
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='NullG two-stage kernel Landlock + bubblewrap agent-subshell confinement wrapper'
 arch=('aarch64')
 url='https://github.com/mischa-thisness/nullg'

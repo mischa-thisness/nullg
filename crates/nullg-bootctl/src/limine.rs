@@ -206,9 +206,10 @@ pub fn render_limine_conf(
 
     let mut out = String::new();
     out.push_str("# Generated deterministically by nullg-bootctl (NullG v3.2)\n");
-    out.push_str("# ZERO dtb_path directives; default_entry pinned to confirmed generation.\n");
+    out.push_str("# Inherits Aura/U-Boot runtime devicetree; default_entry pinned to confirmed generation.\n");
     out.push_str(&format!("timeout: {}\n", opts.timeout_secs));
     out.push_str("default_entry: 1\n");
+    out.push_str("remember_last_entry: no\n");
 
     let mut entry_table = Vec::with_capacity(ordered.len());
 
@@ -263,6 +264,26 @@ pub fn render_limine_conf(
                 out.push_str(&format!("    kernel_path: {kernel_uri}\n"));
                 out.push_str(&format!("    module_path: {initrd_uri}\n"));
                 out.push_str(&format!("    cmdline: {cmdline}\n"));
+
+                // Zero-ESP-cost companion RO Rollback entry whenever a Normal RW Linux
+                // generation pairs with a pre-update immutable Snapper snapshot.
+                if !manifest.root_ro && manifest.snapper_id > 0 {
+                    let mut ro_manifest = manifest.clone();
+                    ro_manifest.root_ro = true;
+                    ro_manifest.root_subvol =
+                        format!("snapshots/{}/snapshot", manifest.snapper_id);
+                    let ro_cmdline = build_kernel_cmdline(&ro_manifest, extra)?;
+                    let ro_title = format!(
+                        "NullG Gen {:04} RO Rollback Snap {}",
+                        manifest.generation_id, manifest.snapper_id
+                    );
+                    out.push('\n');
+                    out.push_str(&format!("/{ro_title}\n"));
+                    out.push_str("    protocol: linux\n");
+                    out.push_str(&format!("    kernel_path: {kernel_uri}\n"));
+                    out.push_str(&format!("    module_path: {initrd_uri}\n"));
+                    out.push_str(&format!("    cmdline: {ro_cmdline}\n"));
+                }
             }
             ManifestProtocol::Efi => {
                 if manifest.esp_image_path.is_some() || manifest.esp_initramfs_path.is_some() {

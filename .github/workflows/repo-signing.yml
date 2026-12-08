@@ -80,11 +80,14 @@ jobs:
       - name: Build release aarch64 runtime binaries
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          CFLAGS_aarch64_unknown_linux_gnu: -march=armv8-a+crypto
         run: |
+          RUSTFLAGS="-C target-feature=+sha2" cargo build --release --locked --target aarch64-unknown-linux-gnu -p nullg-bootctl
           cargo build --release --locked --target aarch64-unknown-linux-gnu \
-            -p nullg-bootctl -p nullg-login -p nullg-opbroker -p nullg-confinement
+            -p nullg-login -p nullg-opbroker --bins -p nullg-confinement
           mkdir -p out/aarch64-bin
-          cp target/aarch64-unknown-linux-gnu/release/{nullg-bootctl,nullg-login,nullg-opbroker,nullg-confinement} out/aarch64-bin/
+          cp target/aarch64-unknown-linux-gnu/release/{nullg-bootctl,nullg-login,nullg-opbroker,nullg-op-read,nullg-confinement} out/aarch64-bin/
           file out/aarch64-bin/*
           sha256sum out/aarch64-bin/* > out/aarch64-bin/SHA256SUMS
       - name: Build Arch ARM .pkg.tar.zst archives in isolated container

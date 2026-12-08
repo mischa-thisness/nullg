@@ -3,8 +3,8 @@
 
 pkgname=nullg-opbroker
 pkgver=0.1.0
-pkgrel=1
-pkgdesc='NullG isolated _opbroker Unix socket 1Password secret broker (LoadCredential, SO_PEERCRED, allowlist)'
+pkgrel=2
+pkgdesc='NullG isolated _opbroker Unix socket 1Password secret broker and nullg-op-read client'
 arch=('aarch64')
 url='https://github.com/mischa-thisness/nullg'
 license=('MIT')
@@ -22,29 +22,36 @@ _nullg_root() {
 
 build() {
   if [[ -n "${NULLG_PREBUILT_DIR:-}" ]]; then
-    [[ -x "${NULLG_PREBUILT_DIR}/nullg-opbroker" ]] || {
-      echo "missing prebuilt binary: ${NULLG_PREBUILT_DIR}/nullg-opbroker" >&2
-      return 1
-    }
+    for b in nullg-opbroker nullg-op-read; do
+      [[ -x "${NULLG_PREBUILT_DIR}/${b}" ]] || {
+        echo "missing prebuilt binary: ${NULLG_PREBUILT_DIR}/${b}" >&2
+        return 1
+      }
+    done
     return 0
   fi
   local root
   root="$(_nullg_root)"
   cd "$root"
   export CARGO_TARGET_DIR="${srcdir}/target"
-  cargo build --release --locked -p nullg-opbroker
+  cargo build --release --locked -p nullg-opbroker --bins
 }
 
 package() {
-  local root bin
+  local root bin read_bin
   root="$(_nullg_root)"
   if [[ -n "${NULLG_PREBUILT_DIR:-}" ]]; then
     bin="${NULLG_PREBUILT_DIR}/nullg-opbroker"
+    read_bin="${NULLG_PREBUILT_DIR}/nullg-op-read"
   else
     bin="${srcdir}/target/release/nullg-opbroker"
+    read_bin="${srcdir}/target/release/nullg-op-read"
   fi
 
   install -Dm0755 "$bin" "$pkgdir/usr/lib/nullg/nullg-opbroker"
+  # Installed 0755 root:root in package tarball; post_install sets 2755 root:nullg-opbroker
+  # after systemd-sysusers creates the `nullg-opbroker` group.
+  install -Dm0755 "$read_bin" "$pkgdir/usr/bin/nullg-op-read"
   install -Dm0644 "$root/overlay/usr/lib/systemd/system/nullg-opbroker.socket" \
     "$pkgdir/usr/lib/systemd/system/nullg-opbroker.socket"
   install -Dm0644 "$root/overlay/usr/lib/systemd/system/nullg-opbroker.service" \

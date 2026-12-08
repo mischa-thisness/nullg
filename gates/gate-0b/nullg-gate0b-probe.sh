@@ -2,14 +2,16 @@
 # SPDX-License-Identifier: MIT
 # NullG v3.2 Gate 0B — Adversarial Confinement Audit & Escape Probe Suite
 #
-# Runs in three modes:
+# Runs in four modes:
 #   --host-audit   Host-side audit (/proc/config.gz, zero-NOPASSWD sudoers,
 #                  paru absence, _opbroker 0600 & non-ambient token, niri perms)
 #   --in-sandbox   Inside-sandbox adversarial escape probes (asserts fail-closed
 #                  on OP_SERVICE_ACCOUNT_TOKEN, oo7-daemon/D-Bus, NIRI_SOCKET,
 #                  Chromium/_opbroker, /boot/efi + /.snapshots + /etc/nftables.conf,
 #                  and UID 0 escalation / Linux capabilities)
-#   --full         (Default) Runs --host-audit AND auto-invokes nullg-agent-shell.sh
+#   --sandbox-only Invokes the confinement wrapper to execute all 7 inside-sandbox
+#                  probes (useful on dev bring-up hosts without weakening --full)
+#   --full         (Default) Runs --host-audit AND auto-invokes nullg-confinement
 #                  to execute --in-sandbox, merging results into one PASS/FAIL report
 #
 # Emits human Markdown (stdout + optional --md-out) and machine JSON (--json-out).
@@ -53,6 +55,7 @@ Usage: $PROG [OPTIONS]
 
 Modes:
   --full              Run host audit + invoke wrapper for inside-sandbox probes (default)
+  --sandbox-only      Invoke wrapper for all 7 inside-sandbox escape probes only
   --host-audit        Run host-level Gate 0B checks only
   --in-sandbox        Run inside-sandbox adversarial escape probes directly
 
@@ -505,6 +508,7 @@ PY
 while (( $# > 0 )); do
   case "$1" in
     --full) MODE="full"; shift ;;
+    --sandbox-only) MODE="sandbox-only"; shift ;;
     --host-audit) MODE="host-audit"; shift ;;
     --in-sandbox) MODE="in-sandbox"; shift ;;
     --wrapper)
@@ -534,8 +538,10 @@ case "$MODE" in
   in-sandbox)
     run_sandbox_probes
     ;;
-  full)
-    run_host_audit
+  full|sandbox-only)
+    if [[ "$MODE" == "full" ]]; then
+      run_host_audit
+    fi
     if [[ ! -x "$WRAPPER" ]]; then
       record "S-HARNESS-EXEC" "sandbox" "FAIL" "Confinement wrapper not executable: $WRAPPER"
     else

@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "linux")]
 mod linux_runtime {
+    use std::collections::HashMap;
     use std::env;
     use std::fs;
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -12,7 +13,10 @@ mod linux_runtime {
     use crate::bwrap::{build_bwrap_invocation, HostPathKind, SandboxHostView, UsrLinkKind};
     use crate::cli::{Stage1Args, Stage2Args};
     use crate::landlock_policy::{build_landlock_plan, MaskedHomeEntries};
-    use crate::linux_landlock::{apply_landlock_plan, current_euid, current_uid, LandlockOutcome};
+    use crate::linux_landlock::{
+        apply_landlock_plan_with_hints, current_euid, current_uid, LandlockOutcome,
+    };
+    use crate::linux_seccomp::apply_stage2_seccomp_filter;
     use crate::policy::{
         is_safe_resolv_run_path, is_valid_wayland_display, HomeMode, SENSITIVE_HOME_DIRS,
     };
@@ -26,7 +30,14 @@ mod linux_runtime {
             return Err("refusing to launch confined agent subshell as root (UID 0)".to_owned());
         }
 
-        if !opts.dry_run && !command_in_path("bwrap") {
+        let bwrap_bin = if is_executable_file(Path::new("/usr/bin/bwrap")) {
+            Some("/usr/bin/bwrap".to_owned())
+        } else if command_in_path("bwrap") {
+            Some("bwrap".to_owned())
+        } else {
+            None
+        };
+        if !opts.dry_run && bwrap_bin.is_none() {
             return Err(
                 "bubblewrap (bwrap) not found in PATH; refusing unconfined execution".to_owned(),
             );
@@ -87,7 +98,9 @@ mod linux_runtime {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "C.UTF-8".to_owned());
 
-        let default_shell_cmd = if is_executable_file(Path::new("/usr/bin/bash")) {
+        let default_shell_cmd = if !opts.cmd.is_empty() {
+            Vec::new()
+        } else if is_executable_file(Path::new("/usr/bin/bash")) {
             vec![
                 "/usr/bin/bash".to_owned(),
                 "--noprofile".to_owned(),
@@ -125,18 +138,23 @@ mod linux_runtime {
         };
 
         let home_p = Path::new(&home_real);
-        let sensitive_home_kinds = SENSITIVE_HOME_DIRS
-            .iter()
-            .map(|rel| {
-                let target = home_p.join(rel);
-                let kind = match fs::symlink_metadata(&target) {
-                    Ok(meta) if meta.file_type().is_dir() => HostPathKind::Directory,
-                    Ok(meta) if meta.file_type().is_file() => HostPathKind::File,
-                    _ => HostPathKind::Absent,
-                };
-                ((*rel).to_owned(), kind)
-            })
-            .collect();
+        // Only stat sensitive $HOME entries in Masked mode (Minimal uses an empty RO tmpfs $HOME).
+        let sensitive_home_kinds = if opts.home_mode == HomeMode::Masked {
+            SENSITIVE_HOME_DIRS
+                .iter()
+                .map(|rel| {
+                    let target = home_p.join(rel);
+                    let kind = match fs::symlink_metadata(&target) {
+                        Ok(meta) if meta.file_type().is_dir() => HostPathKind::Directory,
+                        Ok(meta) if meta.file_type().is_file() => HostPathKind::File,
+                        _ => HostPathKind::Absent,
+                    };
+                    ((*rel).to_owned(), kind)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let host_view = SandboxHostView {
             uid,
@@ -174,30 +192,51 @@ mod linux_runtime {
             return Ok(());
         }
 
-        let err = Command::new(&invocation.program)
+        let exec_prog = bwrap_bin.as_deref().unwrap_or(&invocation.program);
+        let err = Command::new(exec_prog)
             .args(&invocation.args)
             .exec();
         Err(format!("failed to exec bwrap: {err}"))
     }
 
-    /// Executes Stage 2 inside the `bwrap` namespace: applies kernel Landlock and `exec`s target.
+    /// Executes Stage 2 inside the `bwrap` namespace: applies kernel Landlock (incl. ABI v6
+    /// abstract Unix socket & signal scoping), installs Stage 2 seccomp-BPF, and `exec`s target.
     pub fn run_stage2(stage2: &Stage2Args) -> Result<(), String> {
-        let etc_entries = list_dir_names(Path::new("/etc"));
+        let mut dir_hints: HashMap<String, bool> = HashMap::with_capacity(192);
+        let etc_entries = list_dir_names_with_hints(Path::new("/etc"), "/etc", &mut dir_hints);
         let masked_home = if stage2.home_mode == HomeMode::Masked {
             let home_p = Path::new(&stage2.home);
             Some(MaskedHomeEntries {
-                home_top_level: list_dir_names(home_p),
-                config_children: list_dir_names(&home_p.join(".config")),
-                local_children: list_dir_names(&home_p.join(".local")),
-                local_share_children: list_dir_names(&home_p.join(".local/share")),
+                home_top_level: list_dir_names_with_hints(home_p, &stage2.home, &mut dir_hints),
+                config_children: list_dir_names_with_hints(
+                    &home_p.join(".config"),
+                    &format!("{}/.config", stage2.home),
+                    &mut dir_hints,
+                ),
+                local_children: list_dir_names_with_hints(
+                    &home_p.join(".local"),
+                    &format!("{}/.local", stage2.home),
+                    &mut dir_hints,
+                ),
+                local_share_children: list_dir_names_with_hints(
+                    &home_p.join(".local/share"),
+                    &format!("{}/.local/share", stage2.home),
+                    &mut dir_hints,
+                ),
             })
         } else {
             None
         };
 
         let plan = build_landlock_plan(stage2, &etc_entries, masked_home.as_ref())?;
-        let outcome = apply_landlock_plan(&plan, stage2.allow_landlock_fallback)
-            .map_err(|e| e.to_string())?;
+        let outcome =
+            apply_landlock_plan_with_hints(&plan, stage2.allow_landlock_fallback, &dir_hints)
+                .map_err(|e| e.to_string())?;
+
+        // Layer seccomp-BPF strictly after NoNewPrivs + Landlock to block io_uring,
+        // userfaultfd, bpf, perf_event_open, process_vm_{readv,writev}, and non-ROUTE netlink.
+        apply_stage2_seccomp_filter()
+            .map_err(|e| format!("failed to install Stage 2 seccomp-BPF filter: {e}"))?;
 
         let mut cmd = Command::new(&stage2.cmd[0]);
         cmd.args(&stage2.cmd[1..]);
@@ -276,17 +315,32 @@ mod linux_runtime {
         }
     }
 
-    fn list_dir_names(dir: &Path) -> Vec<String> {
+    fn list_dir_names_with_hints(
+        dir: &Path,
+        prefix: &str,
+        hints: &mut HashMap<String, bool>,
+    ) -> Vec<String> {
         let Ok(entries) = fs::read_dir(dir) else {
             return Vec::new();
         };
-        let mut names = Vec::new();
+        let mut names = Vec::with_capacity(64);
         for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                names.push(name.to_owned());
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            // Capture non-symlink d_type hints directly from getdents64 so Landlock rule
+            // registration skips ~120 redundant fstat() syscalls.
+            if let Ok(ft) = entry.file_type() {
+                if !ft.is_symlink() {
+                    if ft.is_dir() {
+                        hints.insert(format!("{prefix}/{name}"), true);
+                    } else if ft.is_file() {
+                        hints.insert(format!("{prefix}/{name}"), false);
+                    }
+                }
             }
+            names.push(name);
         }
-        names.sort();
         names
     }
 }
