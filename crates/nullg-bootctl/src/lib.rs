@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod error;
+pub mod esp_ops;
 pub mod fs_atomic;
 pub mod limine;
 pub mod manager;

@@ -9,4 +9,4 @@ Target = limine
 [Action]
 Description = Refreshing Limine UEFI binary for NullG-managed ESP...
 When = PostTransaction
-Exec = /usr/lib/nullg/nullg-limine-efi-sync
+Exec = /usr/bin/nullg-bootctl sync-efi

@@ -29,7 +29,7 @@ jobs:
         run: cargo test --workspace
       - name: Run clippy with -D warnings (preserving Charon-extracted match style in boot-policy-core)
         run: |
-          cargo clippy --no-deps --all-targets -p auth-policy-core -p net-policy-core -p nullg-bootctl -p nullg-login -p nullg-opbroker -p nullg-confinement -- -D warnings
+          cargo clippy --no-deps --all-targets -p auth-policy-core -p net-policy-core -p nullg-bootctl -p nullg-login -p nullg-opbroker -p nullg-confinement -p nullg-firewall -- -D warnings
           cargo clippy --no-deps --all-targets -p boot-policy-core -- -D warnings -A clippy::question_mark -A clippy::needless_bool -A clippy::redundant_pattern_matching
 
   lean-proofs-and-verify:
@@ -118,7 +118,7 @@ jobs:
         run: python3 scripts/audit_repo_hygiene.py
       - name: Syntax-check PKGBUILDs, install hooks & shell scripts
         run: |
-          for f in packages/*/PKGBUILD packages/*/*.install overlay/usr/bin/nullg-apply-firewall overlay/usr/lib/nullg/nullg-limine-efi-sync overlay/usr/lib/nullg/nullg-esp-handoff overlay/usr/lib/initcpio/install/nullg-luks-sso gates/gate-0b/nullg-gate0b-probe.sh gates/dev-automation/render-dev-automation.sh gates/dev-automation/teardown-dev-automation.sh gates/dev-automation/scripts/install-nullg-dev-initrd-ssh gates/dev-automation/scripts/nullg-dev-verify.sh scripts/burnin_snapshot.sh; do
+          for f in packages/*/PKGBUILD packages/*/*.install overlay/usr/lib/initcpio/install/nullg-luks-sso gates/gate-0b/nullg-gate0b-probe.sh gates/dev-automation/render-dev-automation.sh gates/dev-automation/teardown-dev-automation.sh gates/dev-automation/scripts/install-nullg-dev-initrd-ssh gates/dev-automation/scripts/nullg-dev-verify.sh scripts/burnin_snapshot.sh; do
             bash -n "$f"
           done
       - name: Run dev-only automation harness self-tests

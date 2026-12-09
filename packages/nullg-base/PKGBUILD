@@ -3,7 +3,7 @@
 
 pkgname=nullg-base
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='NullG base policy bundle: net-policy-core firewall, zero-NOPASSWD sudoers, btrfs-overlayfs initrd hook, zram/oomd, and niri hardening'
 arch=('aarch64')
 url='https://github.com/mischa-thisness/nullg'
@@ -42,15 +42,34 @@ _nullg_root() {
   printf '%s' "${NULLG_SOURCE_ROOT:-$(cd "$startdir/../.." && pwd)}"
 }
 
-package() {
+build() {
+  if [[ -n "${NULLG_PREBUILT_DIR:-}" ]]; then
+    [[ -x "${NULLG_PREBUILT_DIR}/nullg-apply-firewall" ]] || {
+      echo "missing prebuilt binary: ${NULLG_PREBUILT_DIR}/nullg-apply-firewall" >&2
+      return 1
+    }
+    return 0
+  fi
   local root
   root="$(_nullg_root)"
+  cd "$root"
+  export CARGO_TARGET_DIR="${srcdir}/target"
+  cargo build --release --locked -p nullg-firewall
+}
 
-  # 1. Lean-verified net-policy-core v0-strict default-deny firewall, atomic applier & DNS socket hardening
+package() {
+  local root bin
+  root="$(_nullg_root)"
+  if [[ -n "${NULLG_PREBUILT_DIR:-}" ]]; then
+    bin="${NULLG_PREBUILT_DIR}/nullg-apply-firewall"
+  else
+    bin="${srcdir}/target/release/nullg-apply-firewall"
+  fi
+
+  # 1. Lean-verified net-policy-core v0-strict default-deny firewall, pure-Rust atomic applier & DNS socket hardening
   install -Dm0644 "$root/overlay/etc/nftables.conf" \
     "$pkgdir/usr/share/nullg/nftables/nullg-v0.nft"
-  install -Dm0755 "$root/overlay/usr/bin/nullg-apply-firewall" \
-    "$pkgdir/usr/bin/nullg-apply-firewall"
+  install -Dm0755 "$bin" "$pkgdir/usr/bin/nullg-apply-firewall"
   install -Dm0644 "$root/overlay/etc/systemd/resolved.conf.d/10-nullg-dns.conf" \
     "$pkgdir/etc/systemd/resolved.conf.d/10-nullg-dns.conf"
 

@@ -5,7 +5,7 @@ post_install() {
     - To hand off ESP ownership cleanly from `aurora-limine-update` (stopping mkinitcpio/pacman
       from overwriting /boot/efi/limine.conf or duplicating kernels), run:
         sudo nullg-bootctl sync-limine
-        sudo /usr/lib/nullg/nullg-esp-handoff --apply --retire-aurora-kernel
+        sudo nullg-bootctl esp-handoff --apply --retire-aurora-kernel
     - Limine UEFI binary upgrades remain automatically synced via 98-nullg-limine-efi.hook.
 EOF
 }

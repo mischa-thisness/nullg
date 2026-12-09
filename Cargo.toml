@@ -8,6 +8,7 @@ members = [
     "crates/nullg-login",
     "crates/nullg-opbroker",
     "crates/nullg-confinement",
+    "crates/nullg-firewall",
 ]
 
 [workspace.package]

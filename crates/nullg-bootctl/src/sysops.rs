@@ -100,6 +100,83 @@ pub trait SystemOps {
     /// Return `true` strictly when running as interactive root (zero-`NOPASSWD` rule).
     fn is_interactive_root(&self) -> bool;
 
+    /// Return `true` when running with UID 0 (and not inside `NULLG_CONFINED`).
+    fn is_root_user(&self) -> bool {
+        self.is_interactive_root()
+    }
+
+    /// Execute read-only `fsck.fat -n` against the ESP block device and return its raw exit code.
+    fn run_fsck_vfat_readonly(&self, esp_dir: &Path) -> Result<u32, BootctlError> {
+        self.run_fsck_vfat(esp_dir)
+    }
+
+    /// Read symlink target of pacman hook mask (or `None` if unmasked).
+    fn read_pacman_hook_mask(&self, hook_mask_path: &Path) -> Option<String> {
+        fs::symlink_metadata(hook_mask_path)
+            .ok()
+            .filter(|m| m.file_type().is_symlink())
+            .and_then(|_| fs::read_link(hook_mask_path).ok())
+            .map(|p| p.display().to_string())
+    }
+
+    /// Mask an upstream pacman hook by symlinking `hook_mask_path` -> `/dev/null`.
+    fn mask_pacman_hook(&self, hook_mask_path: &Path) -> Result<(), BootctlError> {
+        #[cfg(unix)]
+        {
+            if let Some(parent) = hook_mask_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            if let Ok(meta) = fs::symlink_metadata(hook_mask_path) {
+                if meta.file_type().is_symlink() {
+                    fs::remove_file(hook_mask_path)?;
+                } else {
+                    return Err(BootctlError::InvalidBootContract(format!(
+                        "refusing to overwrite non-symlink pacman hook at {}",
+                        hook_mask_path.display()
+                    )));
+                }
+            }
+            std::os::unix::fs::symlink("/dev/null", hook_mask_path)?;
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = hook_mask_path;
+            Err(BootctlError::SystemTool(
+                "pacman hook masking requires Linux/Unix".to_owned(),
+            ))
+        }
+    }
+
+    /// Remove a pacman hook mask symlink if present. Returns `true` if removed.
+    fn unmask_pacman_hook(&self, hook_mask_path: &Path) -> Result<bool, BootctlError> {
+        match fs::symlink_metadata(hook_mask_path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                fs::remove_file(hook_mask_path)?;
+                Ok(true)
+            }
+            Ok(_) => Err(BootctlError::InvalidBootContract(format!(
+                "refusing to remove non-symlink pacman hook at {}",
+                hook_mask_path.display()
+            ))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(BootctlError::from(e)),
+        }
+    }
+
+    /// Enable `nullg-boot-confirm.service` if `systemctl` is available.
+    fn enable_boot_confirm_service(&self) -> Result<bool, BootctlError> {
+        Ok(true)
+    }
+
+    /// Query `systemctl is-enabled nullg-boot-confirm.service`.
+    fn boot_confirm_service_status(&self) -> String {
+        "disabled".to_owned()
+    }
+
+    /// Flush kernel filesystem buffers (`sync`).
+    fn sync_filesystems(&self) {}
+
     /// Return current UTC timestamp formatted as RFC 3339 (`YYYY-MM-DDTHH:MM:SSZ`).
     fn current_utc_timestamp(&self) -> String;
 }
@@ -483,6 +560,110 @@ impl SystemOps for RealSystemOps {
         #[cfg(not(target_os = "linux"))]
         {
             false
+        }
+    }
+
+    fn is_root_user(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            if std::env::var_os("NULLG_CONFINED").is_some() {
+                return false;
+            }
+            let Ok(out) = Command::new("id").arg("-u").output() else {
+                return false;
+            };
+            out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "0"
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
+    fn run_fsck_vfat_readonly(&self, esp_dir: &Path) -> Result<u32, BootctlError> {
+        #[cfg(target_os = "linux")]
+        {
+            let dev_out = Command::new("findmnt")
+                .args(["-no", "SOURCE"])
+                .arg(esp_dir)
+                .output()
+                .map_err(|e| BootctlError::SystemTool(format!("findmnt failed: {e}")))?;
+            if !dev_out.status.success() {
+                return Err(BootctlError::SystemTool(format!(
+                    "findmnt failed for {}",
+                    esp_dir.display()
+                )));
+            }
+            let esp_dev = String::from_utf8_lossy(&dev_out.stdout).trim().to_owned();
+            if esp_dev.is_empty() {
+                return Err(BootctlError::SystemTool(format!(
+                    "no block device found for ESP {}",
+                    esp_dir.display()
+                )));
+            }
+            let status = Command::new("fsck.fat")
+                .args(["-n", &esp_dev])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map_err(|e| BootctlError::SystemTool(format!("fsck.fat -n spawn failed: {e}")))?;
+            Ok(status.code().unwrap_or(255) as u32)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = esp_dir;
+            Err(BootctlError::SystemTool(
+                "fsck.fat -n requires Linux host".to_owned(),
+            ))
+        }
+    }
+
+    fn enable_boot_confirm_service(&self) -> Result<bool, BootctlError> {
+        #[cfg(target_os = "linux")]
+        {
+            match Command::new("systemctl")
+                .args(["enable", "nullg-boot-confirm.service"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+            {
+                Ok(status) => Ok(status.success()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(BootctlError::SystemTool(format!(
+                    "systemctl enable failed: {e}"
+                ))),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Ok(false)
+        }
+    }
+
+    fn boot_confirm_service_status(&self) -> String {
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(out) = Command::new("systemctl")
+                .args(["is-enabled", "nullg-boot-confirm.service"])
+                .output()
+            {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                if !s.is_empty() {
+                    return s;
+                }
+            }
+            "disabled".to_owned()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            "disabled".to_owned()
+        }
+    }
+
+    fn sync_filesystems(&self) {
+        #[cfg(target_os = "linux")]
+        {
+            let _ = Command::new("sync").status();
         }
     }
 

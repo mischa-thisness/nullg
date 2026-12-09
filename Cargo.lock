@@ -120,6 +120,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nullg-firewall"
+version = "0.1.0"
+dependencies = [
+ "net-policy-core",
+]
+
+[[package]]
 name = "nullg-login"
 version = "0.1.0"
 dependencies = [

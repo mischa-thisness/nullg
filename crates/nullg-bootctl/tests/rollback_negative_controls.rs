@@ -5,6 +5,10 @@ use boot_policy_core::{
     J516S_FIXED_BASELINE_BYTES, J516S_GEN_BYTES, SCHEMA_VERSION,
 };
 use nullg_bootctl::error::BootctlError;
+use nullg_bootctl::esp_ops::{
+    esp_handoff_apply, esp_handoff_check, esp_handoff_revert, sync_limine_efi, HandoffConfig,
+    SyncEfiOutcome,
+};
 use nullg_bootctl::fs_atomic::{atomic_write_file, sha256_bytes, verify_manifest_artifacts};
 use nullg_bootctl::limine::assert_zero_dtb_path;
 use nullg_bootctl::manager::{BootManager, StageRequest, UpdateRequest};
@@ -58,6 +62,8 @@ struct MockSystemOps {
     snapshots_ro: Mutex<bool>,
     interactive_root: Mutex<bool>,
     pacman_calls: Mutex<u32>,
+    hook_mask: Mutex<Option<String>>,
+    boot_confirm_enabled: Mutex<bool>,
 }
 
 impl MockSystemOps {
@@ -78,6 +84,8 @@ impl MockSystemOps {
             snapshots_ro: Mutex::new(true),
             interactive_root: Mutex::new(true),
             pacman_calls: Mutex::new(0),
+            hook_mask: Mutex::new(None),
+            boot_confirm_enabled: Mutex::new(false),
         }
     }
 
@@ -195,6 +203,33 @@ impl SystemOps for MockSystemOps {
 
     fn current_utc_timestamp(&self) -> String {
         "2026-12-07T12:00:00Z".to_owned()
+    }
+
+    fn read_pacman_hook_mask(&self, _hook_mask_path: &Path) -> Option<String> {
+        self.hook_mask.lock().unwrap().clone()
+    }
+
+    fn mask_pacman_hook(&self, _hook_mask_path: &Path) -> Result<(), BootctlError> {
+        *self.hook_mask.lock().unwrap() = Some("/dev/null".to_owned());
+        Ok(())
+    }
+
+    fn unmask_pacman_hook(&self, _hook_mask_path: &Path) -> Result<bool, BootctlError> {
+        let mut g = self.hook_mask.lock().unwrap();
+        Ok(g.take().is_some())
+    }
+
+    fn enable_boot_confirm_service(&self) -> Result<bool, BootctlError> {
+        *self.boot_confirm_enabled.lock().unwrap() = true;
+        Ok(true)
+    }
+
+    fn boot_confirm_service_status(&self) -> String {
+        if *self.boot_confirm_enabled.lock().unwrap() {
+            "enabled".to_owned()
+        } else {
+            "disabled".to_owned()
+        }
     }
 }
 
@@ -1111,4 +1146,150 @@ fn property_stress_511mib_boundary_oscillation_and_update_partial_failure() {
         assert_eq!(fs::read(esp.join("m1n1/boot.bin.old")).unwrap(), stage2_old);
     }
 }
+
+#[test]
+fn sync_limine_efi_is_atomic_idempotent_and_preserves_limine_and_stage2() {
+    let dir = TempDir::new("sync-efi");
+    let esp = dir.path().join("esp");
+    let src = dir.path().join("BOOTAA64.EFI");
+    fs::create_dir_all(&esp).unwrap();
+
+    // 1. Unmanaged ESP (no ESP/NullG/state.json) -> clean no-op
+    fs::write(&src, b"LIMINE-EFI-V1").unwrap();
+    assert_eq!(
+        sync_limine_efi(&esp, &src).unwrap(),
+        SyncEfiOutcome::SkippedNotManaged
+    );
+
+    // 2. Managed ESP with missing source -> clean no-op
+    seed_confirmed_g1_esp(&esp, true);
+    let mgr = BootManager::new(&esp, MockSystemOps::j516s_511mib());
+    mgr.sync_limine().unwrap();
+    let missing_src = dir.path().join("missing.efi");
+    assert_eq!(
+        sync_limine_efi(&esp, &missing_src).unwrap(),
+        SyncEfiOutcome::SkippedNoSource
+    );
+
+    let limine_before = fs::read(esp.join("limine.conf")).unwrap();
+    let stage2_before = fs::read(esp.join("m1n1/boot.bin.old")).unwrap();
+
+    // 3. First sync installs BOOTAA64.EFI atomically
+    let res1 = sync_limine_efi(&esp, &src).unwrap();
+    match res1 {
+        SyncEfiOutcome::Updated { dst, bytes, sha256 } => {
+            assert_eq!(dst, esp.join("EFI/BOOT/BOOTAA64.EFI"));
+            assert_eq!(bytes, b"LIMINE-EFI-V1".len() as u64);
+            assert_eq!(sha256, sha256_bytes(b"LIMINE-EFI-V1"));
+        }
+        other => panic!("expected Updated, got {other:?}"),
+    }
+
+    // 4. Repeat sync with identical bytes -> Unchanged no-op
+    assert_eq!(
+        sync_limine_efi(&esp, &src).unwrap(),
+        SyncEfiOutcome::Unchanged {
+            dst: esp.join("EFI/BOOT/BOOTAA64.EFI")
+        }
+    );
+
+    // 5. Upgraded Limine binary -> Updated cleanly without touching limine.conf or m1n1/
+    fs::write(&src, b"LIMINE-EFI-V2-UPGRADED").unwrap();
+    let res2 = sync_limine_efi(&esp, &src).unwrap();
+    assert!(matches!(res2, SyncEfiOutcome::Updated { .. }));
+    assert_eq!(
+        fs::read(esp.join("EFI/BOOT/BOOTAA64.EFI")).unwrap(),
+        b"LIMINE-EFI-V2-UPGRADED"
+    );
+    assert_eq!(fs::read(esp.join("limine.conf")).unwrap(), limine_before);
+    assert_eq!(fs::read(esp.join("m1n1/boot.bin.old")).unwrap(), stage2_before);
+}
+
+#[test]
+fn esp_handoff_enforces_preconditions_and_roundtrips_reversibly() {
+    let dir = TempDir::new("esp-handoff");
+    let esp = dir.path().join("esp");
+    seed_confirmed_g1_esp(&esp, true);
+
+    let aurora_dir = esp.join("Aurora").join("limine");
+    let aurora_kernel = aurora_dir.join("linux-aurora");
+    fs::create_dir_all(&aurora_kernel).unwrap();
+    fs::write(aurora_dir.join("state"), b"aurora-state-v1").unwrap();
+    fs::write(aurora_kernel.join("vmlinuz-linux-aurora"), vec![0xAA; 4096]).unwrap();
+
+    let cfg = HandoffConfig {
+        hook_mask_path: dir.path().join("99-aurora-limine.hook"),
+    };
+    let mgr = BootManager::new(&esp, MockSystemOps::j516s_511mib());
+    mgr.sync_limine().unwrap();
+
+    // 1. Non-root fails closed
+    mgr.sys().set_interactive_root(false);
+    assert!(matches!(
+        esp_handoff_check(&mgr, &cfg).unwrap_err(),
+        BootctlError::PrivilegeRequired(_)
+    ));
+    mgr.sys().set_interactive_root(true);
+
+    // 2. Reject --retire-aurora-kernel if limine.conf still references /Aurora/limine/
+    let limine_path = esp.join("limine.conf");
+    let clean_limine = fs::read_to_string(&limine_path).unwrap();
+    fs::write(
+        &limine_path,
+        format!("{clean_limine}\n    kernel_path: boot():/Aurora/limine/linux-aurora/Image\n"),
+    )
+    .unwrap();
+    assert!(matches!(
+        esp_handoff_apply(&mgr, &cfg, true).unwrap_err(),
+        BootctlError::InvalidBootContract(_)
+    ));
+    fs::write(&limine_path, &clean_limine).unwrap();
+
+    // 3. Reject forbidden dtb_path in limine.conf
+    fs::write(&limine_path, format!("{clean_limine}\n    dtb_path: boot():/bad.dtb\n")).unwrap();
+    assert!(matches!(
+        esp_handoff_check(&mgr, &cfg).unwrap_err(),
+        BootctlError::DtbPathForbidden(_)
+    ));
+    fs::write(&limine_path, &clean_limine).unwrap();
+
+    // 4. Reject fsck >= 2
+    mgr.sys().set_fsck_code(2);
+    assert!(matches!(
+        esp_handoff_check(&mgr, &cfg).unwrap_err(),
+        BootctlError::FsckFailed { exit_code: 2 }
+    ));
+    mgr.sys().set_fsck_code(0);
+
+    // 5. Check before apply
+    let pre = esp_handoff_check(&mgr, &cfg).unwrap();
+    assert!(pre.aurora_state_active);
+    assert_eq!(pre.aurora_kernel_dir_bytes, Some(4096));
+    assert_eq!(pre.hook_mask_target, None);
+
+    // 6. Apply with --retire-aurora-kernel
+    let applied = esp_handoff_apply(&mgr, &cfg, true).unwrap();
+    assert!(applied.archived_aurora_state);
+    assert_eq!(applied.retired_aurora_kernel_bytes, Some(4096));
+    assert!(applied.enabled_boot_confirm);
+    assert_eq!(applied.fsck_exit_code, 0);
+    assert!(!aurora_dir.join("state").exists());
+    assert!(aurora_dir.join("state.pre-nullg").is_file());
+    assert!(!aurora_kernel.exists());
+
+    // 7. Check after apply
+    let post = esp_handoff_check(&mgr, &cfg).unwrap();
+    assert!(!post.aurora_state_active);
+    assert_eq!(post.aurora_kernel_dir_bytes, None);
+    assert_eq!(post.hook_mask_target.as_deref(), Some("/dev/null"));
+    assert_eq!(post.boot_confirm_service, "enabled");
+
+    // 8. Revert restores Aurora state and unmasks pacman hook
+    let reverted = esp_handoff_revert(&mgr, &cfg).unwrap();
+    assert!(reverted.removed_hook_mask);
+    assert!(reverted.restored_aurora_state);
+    assert!(aurora_dir.join("state").is_file());
+    assert!(!aurora_dir.join("state.pre-nullg").exists());
+}
+
 

@@ -4,7 +4,7 @@
 
 pkgname=nullg-bootctl
 pkgver=0.1.0
-pkgrel=3
+pkgrel=4
 pkgdesc='NullG boot generation, ESP quota, and atomic update manager backed by Lean-verified boot-policy-core'
 arch=('aarch64')
 url='https://github.com/mischa-thisness/nullg'
@@ -51,12 +51,11 @@ package() {
 
   install -Dm0755 "$bin" "$pkgdir/usr/bin/nullg-bootctl"
   ln -s nullg-bootctl "$pkgdir/usr/bin/nullg-update"
+  install -dm0755 "$pkgdir/usr/lib/nullg"
+  ln -s ../../bin/nullg-bootctl "$pkgdir/usr/lib/nullg/nullg-limine-efi-sync"
+  ln -s ../../bin/nullg-bootctl "$pkgdir/usr/lib/nullg/nullg-esp-handoff"
   install -Dm0644 "$root/overlay/usr/lib/systemd/system/nullg-boot-confirm.service" \
     "$pkgdir/usr/lib/systemd/system/nullg-boot-confirm.service"
-  install -Dm0755 "$root/overlay/usr/lib/nullg/nullg-limine-efi-sync" \
-    "$pkgdir/usr/lib/nullg/nullg-limine-efi-sync"
-  install -Dm0755 "$root/overlay/usr/lib/nullg/nullg-esp-handoff" \
-    "$pkgdir/usr/lib/nullg/nullg-esp-handoff"
   install -Dm0644 "$root/overlay/usr/share/libalpm/hooks/98-nullg-limine-efi.hook" \
     "$pkgdir/usr/share/libalpm/hooks/98-nullg-limine-efi.hook"
   install -Dm0644 "$root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

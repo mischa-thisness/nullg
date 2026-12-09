@@ -1,0 +1,15 @@
+[package]
+name = "nullg-firewall"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Stable-Rust atomic nftables firewall installer backed by Lean-verified net-policy-core for NullG v3.2"
+
+[[bin]]
+name = "nullg-apply-firewall"
+path = "src/main.rs"
+
+[dependencies]
+net-policy-core = { path = "../net-policy-core" }
