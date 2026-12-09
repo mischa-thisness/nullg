@@ -108,6 +108,8 @@ package() {
   # 5. Audited declarative manifests & desktop templates
   install -Dm0644 "$root/overlay/etc/nullg/systemd-units.list" \
     "$pkgdir/etc/nullg/systemd-units.list"
+  install -Dm0644 "$root/overlay/etc/nullg/wayland-globals.list" \
+    "$pkgdir/etc/nullg/wayland-globals.list"
   install -Dm0644 "$root/overlay/etc/pacman.conf" \
     "$pkgdir/usr/share/nullg/pacman.conf"
   install -Dm0644 "$root/overlay/usr/share/nullg/niri-config.kdl" \

@@ -5,10 +5,12 @@ defaultTargets = [
   "Generated.BootPolicyCore",
   "Generated.NetPolicyCore",
   "Generated.ShellPolicyCore",
+  "Generated.WmPolicyCore",
   "Proofs.AuthPolicyProofs",
   "Proofs.BootPolicyProofs",
   "Proofs.NetPolicyProofs",
   "Proofs.ShellPolicyProofs",
+  "Proofs.WmPolicyProofs",
   "NullgVerify",
   "nullg-verify"
 ]
@@ -25,7 +27,8 @@ roots = [
   "Generated.AuthPolicyCore",
   "Generated.BootPolicyCore",
   "Generated.NetPolicyCore",
-  "Generated.ShellPolicyCore"
+  "Generated.ShellPolicyCore",
+  "Generated.WmPolicyCore"
 ]
 
 [[lean_lib]]
@@ -34,7 +37,8 @@ roots = [
   "Proofs.AuthPolicyProofs",
   "Proofs.BootPolicyProofs",
   "Proofs.NetPolicyProofs",
-  "Proofs.ShellPolicyProofs"
+  "Proofs.ShellPolicyProofs",
+  "Proofs.WmPolicyProofs"
 ]
 
 [[lean_lib]]

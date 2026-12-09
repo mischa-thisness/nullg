@@ -29,7 +29,7 @@ jobs:
         run: cargo test --workspace
       - name: Run clippy with -D warnings (preserving Charon-extracted match style in boot-policy-core)
         run: |
-          cargo clippy --no-deps --all-targets -p auth-policy-core -p net-policy-core -p shell-policy-core -p nullg-bootctl -p nullg-login -p nullg-bar -p nullg-opbroker -p nullg-confinement -p nullg-firewall -- -D warnings
+          cargo clippy --no-deps --all-targets -p auth-policy-core -p net-policy-core -p shell-policy-core -p wm-policy-core -p nullg-bootctl -p nullg-login -p nullg-bar -p nullg-opbroker -p nullg-confinement -p nullg-firewall -- -D warnings
           cargo clippy --no-deps --all-targets -p boot-policy-core -- -D warnings -A clippy::question_mark -A clippy::needless_bool -A clippy::redundant_pattern_matching
 
   lean-proofs-and-verify:
@@ -53,11 +53,30 @@ jobs:
       - name: Fetch prebuilt Mathlib .olean cache (fast CI path)
         working-directory: lean
         run: lake exe cache get || true
+      - name: Install bubblewrap for ExecSeal Lean containment
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap
       - name: Build Lean 4 proofs & nullg-verify
         working-directory: lean
         run: lake build
-      - name: Run independent leanchecker replay & exhaustive axiom gate (0 sorryAx)
-        run: python3 scripts/negative_controls/check_axioms_and_leanchecker.py --skip-build
+      - name: Run ExecSeal multi-kernel replay (leanchecker + paranoid + con-ron + con-leche), axiom/origin audit & receipt
+        run: |
+          python3 scripts/negative_controls/check_axioms_and_leanchecker.py \
+            --skip-build \
+            --require-sandbox \
+            --paranoid \
+            --multi-kernel \
+            --multi-kernel-jobs 2 \
+            --receipt-out /tmp/nullg-verification-receipt.json
+      - name: Run guard-mutation negative control suite (anti-vacuity / fail-closed gate)
+        run: python3 scripts/negative_controls/test_verification_guards.py --require-sandbox
+      - name: Upload Verification Receipt Schema v1 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nullg-verification-receipt
+          path: /tmp/nullg-verification-receipt.json
+          retention-days: 14
       - name: Run nullg-verify self-test & audit overlay/, catalogs/, and spec-pins.sha256
         working-directory: lean
         run: |
@@ -78,6 +97,8 @@ jobs:
           lake exe nullg-verify --check-lock-service ../overlay/usr/lib/systemd/user/nullg-lock.service
           lake exe nullg-verify --check-sleep-guard ../overlay/usr/lib/systemd/user/nullg-sleep-guard.service
           lake exe nullg-verify --check-niri-config ../overlay/usr/share/nullg/niri-config.kdl
+          lake exe nullg-verify --check-niri-dropin ../overlay/usr/lib/systemd/user/niri.service.d/10-nullg-oomd.conf
+          lake exe nullg-verify --check-wayland-globals ../overlay/etc/nullg/wayland-globals.list
           lake exe nullg-verify --check-bar-service ../overlay/usr/lib/systemd/user/nullg-bar.service
           lake exe nullg-verify --check-catalog ../catalogs/nullg-v0.1.schema5.json
           lake exe nullg-verify --check-spec-pins ../spec-pins.sha256 --root ..

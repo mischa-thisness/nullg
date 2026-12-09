@@ -1,0 +1,12 @@
+[package]
+name = "wm-policy-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Zero-dependency no_std formally verified Wayland compositor global-filtering, wp_security_context_v1 trust-tier, output/notch work-area, and IPC/OOM/UMask policy core for NullG v3.2"
+
+[features]
+default = []
+aeneas = []

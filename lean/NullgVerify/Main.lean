@@ -17,6 +17,8 @@ Usage:
   nullg-verify --check-lock-service <file>
   nullg-verify --check-sleep-guard <file>
   nullg-verify --check-niri-config <file>
+  nullg-verify --check-niri-dropin <file>
+  nullg-verify --check-wayland-globals <file>
   nullg-verify --check-bar-service <file>
   nullg-verify --check-catalog <schema5-json-file>
   nullg-verify --check-spec-pins <pins-file> --root <repo-root>
@@ -155,6 +157,8 @@ private def printUsage : IO Unit := do
   IO.eprintln "  nullg-verify --check-lock-service <file>"
   IO.eprintln "  nullg-verify --check-sleep-guard <file>"
   IO.eprintln "  nullg-verify --check-niri-config <file>"
+  IO.eprintln "  nullg-verify --check-niri-dropin <file>"
+  IO.eprintln "  nullg-verify --check-wayland-globals <file>"
   IO.eprintln "  nullg-verify --check-bar-service <file>"
   IO.eprintln "  nullg-verify --check-catalog <schema5-json-file>"
   IO.eprintln "  nullg-verify --check-spec-pins <pins-file> --root <repo-root>"
@@ -239,11 +243,35 @@ private def runSelfTest : IO UInt32 := do
   ok := (← assertCase "sleep-guard service rejects shell/swayidle wrappers" (!checkSleepGuardServiceContent badSleepGuardShell)) && ok
 
   let goodNiri := "xwayland-satellite {\noff\n}\nspawn-at-startup \"antigravity\" \"--ozone-platform=wayland\" \"--password-store=gnome-libsecret\"\nopen-maximized-to-edges true\nfocus-ring {\noff\n}\nborder {\non\n}\n"
+  let badNiriXway := "xwayland-satellite {\npath \"/usr/bin/xwayland-satellite\"\n}\nspawn-at-startup \"antigravity\" \"--ozone-platform=wayland\" \"--password-store=gnome-libsecret\"\nopen-maximized-to-edges true\nfocus-ring {\noff\n}\nborder {\non\n}\n"
   let badNiriNoSandbox := goodNiri ++ "\nspawn \"chromium\" \"--no-sandbox\"\n"
   let badNiriClip := goodNiri ++ "\nspawn-at-startup \"wl-paste\" \"--watch\" \"cliphist\" \"store\"\n"
   ok := (← assertCase "niri config accepts Boot-to-Antigravity pure-Wayland maximized-to-edges policy" (checkNiriConfigContent goodNiri)) && ok
+  ok := (← assertCase "niri config rejects enabled xwayland-satellite even when focus-ring is off" (!checkNiriConfigContent badNiriXway)) && ok
   ok := (← assertCase "niri config rejects --no-sandbox flag" (!checkNiriConfigContent badNiriNoSandbox)) && ok
   ok := (← assertCase "niri config rejects ambient clipboard daemon (wl-paste/cliphist)" (!checkNiriConfigContent badNiriClip)) && ok
+
+  let goodNiriDropin := "[Service]\nOOMScoreAdjust=-900\nManagedOOMPreference=omit\nUMask=0077\n"
+  let badNiriDropinUmask := "[Service]\nOOMScoreAdjust=-900\nManagedOOMPreference=omit\nUMask=0022\n"
+  let badNiriDropinNoUmask := "[Service]\nOOMScoreAdjust=-900\nManagedOOMPreference=omit\n"
+  ok := (← assertCase "niri drop-in accepts OOMScoreAdjust=-900 + ManagedOOMPreference=omit + UMask=0077" (checkNiriDropinContent goodNiriDropin)) && ok
+  ok := (← assertCase "niri drop-in rejects permissive UMask=0022" (!checkNiriDropinContent badNiriDropinUmask)) && ok
+  ok := (← assertCase "niri drop-in rejects missing UMask=0077" (!checkNiriDropinContent badNiriDropinNoUmask)) && ok
+
+  let goodWayland := "interface: 'wl_compositor', version: 6, name: 1\ninterface: 'wl_subcompositor', version: 1, name: 2\ninterface: 'wl_shm', version: 2, name: 8\ninterface: 'zwp_linux_dmabuf_v1', version: 5, name: 42\ninterface: 'wl_output', version: 4, name: 44\ninterface: 'wp_viewporter', version: 1, name: 33\ninterface: 'zxdg_output_manager_v1', version: 3, name: 9\ninterface: 'xdg_wm_base', version: 7, name: 3\ninterface: 'wl_seat', version: 9, name: 40\ninterface: 'wl_data_device_manager', version: 3, name: 17\ninterface: 'ext_session_lock_manager_v1', version: 1, name: 7\ninterface: 'zwlr_layer_shell_v1', version: 5, name: 6\n"
+  let badWaylandExtClip := goodWayland ++ "interface: 'ext_data_control_manager_v1', version: 1, name: 20\n"
+  let badWaylandWlrClip := goodWayland ++ "interface: 'zwlr_data_control_manager_v1', version: 2, name: 19\n"
+  let badWaylandFrac := goodWayland ++ "interface: 'wp_fractional_scale_manager_v1', version: 1, name: 10\n"
+  let badWaylandX11 := goodWayland ++ "interface: 'mutter_x11_interop', version: 1, name: 39\n"
+  let badWaylandVirtKbd := goodWayland ++ "interface: 'zwp_virtual_keyboard_manager_v1', version: 1, name: 26\n"
+  let badWaylandNoOut := "wl_compositor\nwl_subcompositor\nwl_shm\nzwp_linux_dmabuf_v1\nwp_viewporter\nzxdg_output_manager_v1\nxdg_wm_base\nwl_seat\nwl_data_device_manager\next_session_lock_manager_v1\nzwlr_layer_shell_v1\n"
+  ok := (← assertCase "wayland globals accepts hardened Gate 0A + shell protocol floor" (checkWaylandGlobalsContent goodWayland)) && ok
+  ok := (← assertCase "wayland globals rejects ext_data_control_manager_v1" (!checkWaylandGlobalsContent badWaylandExtClip)) && ok
+  ok := (← assertCase "wayland globals rejects zwlr_data_control_manager_v1" (!checkWaylandGlobalsContent badWaylandWlrClip)) && ok
+  ok := (← assertCase "wayland globals rejects wp_fractional_scale_manager_v1" (!checkWaylandGlobalsContent badWaylandFrac)) && ok
+  ok := (← assertCase "wayland globals rejects mutter_x11_interop" (!checkWaylandGlobalsContent badWaylandX11)) && ok
+  ok := (← assertCase "wayland globals rejects zwp_virtual_keyboard_manager_v1" (!checkWaylandGlobalsContent badWaylandVirtKbd)) && ok
+  ok := (← assertCase "wayland globals rejects missing wl_output (TB#5 Chromium hang guard)" (!checkWaylandGlobalsContent badWaylandNoOut)) && ok
 
   let goodBarSvc := "[Service]\nType=notify\nExecStart=/usr/bin/nullg-bar --require-oom-protect\nOOMScoreAdjust=-500\nManagedOOMPreference=omit\nRestart=always\nNoNewPrivileges=yes\n[Install]\nWantedBy=graphical-session.target\n"
   let badBarSvc := "[Service]\nType=notify\nExecStart=/usr/bin/waybar\nOOMScoreAdjust=-500\nManagedOOMPreference=omit\nRestart=always\nNoNewPrivileges=yes\n[Install]\nWantedBy=graphical-session.target\n"
@@ -384,6 +412,24 @@ def main (args : List String) : IO UInt32 := do
       return 0
     else
       IO.eprintln s!"FAIL: niri config '{path}' violates NullG desktop security/UX contract"
+      return 1
+  | ["--check-niri-dropin", path] =>
+    let content ← IO.FS.readFile path
+    if checkNiriDropinContent content then
+      IO.println s!"PASS: niri drop-in '{path}' enforces OOMScoreAdjust=-900, ManagedOOMPreference=omit, UMask=0077"
+      return 0
+    else
+      IO.eprintln s!"FAIL: niri drop-in '{path}' violates NullG compositor OOM/UMask contract"
+      return 1
+  | ["--check-wayland-globals", path] =>
+    let content ← IO.FS.readFile path
+    if checkWaylandGlobalsContent content then
+      IO.println s!"PASS: Wayland globals '{path}' satisfy Gate 0A floor with zero banned clipboard/X11/fractional/virtual-input globals"
+      return 0
+    else
+      let bad := forbiddenWaylandGlobalLines content
+      let missing := missingWaylandFloorGlobals content
+      IO.eprintln s!"FAIL: Wayland globals '{path}' rejected (forbidden={bad}, missing_floor={missing})"
       return 1
   | ["--check-bar-service", path] =>
     let content ← IO.FS.readFile path

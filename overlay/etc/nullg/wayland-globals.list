@@ -1,0 +1,57 @@
+# NullG v3.2 — Hardened Wayland Global Surface Policy (`wayland-globals.list`)
+# Audited by: `lake exe nullg-verify --check-wayland-globals overlay/etc/nullg/wayland-globals.list`
+# Governance: Executive Council CNL-20261207-A518 (Gate 0A 27-interface floor + zero-XWayland)
+#
+# Target compositor protocol surface for thinly-patched `nullg-niri` / Phase 1 `nullg-wm`.
+# Strictly excludes the 6 forbidden globals empirically observed on stock `niri 26.04` (`j516s`):
+#   - `ext_data_control_manager_v1` (ambient clipboard eavesdropping)
+#   - `zwlr_data_control_manager_v1` (legacy ambient clipboard eavesdropping)
+#   - `wp_fractional_scale_manager_v1` (contradicts locked integer `scale=2`)
+#   - `mutter_x11_interop` / `xwayland_shell_v1` (violates zero-XWayland invariant)
+#   - `zwp_virtual_keyboard_manager_v1` (ambient synthetic keyboard injection)
+#   - `zwlr_virtual_pointer_manager_v1` (ambient synthetic pointer injection)
+
+# Core Gate 0A positive-control floor (Chromium / Antigravity / Alacritty)
+wl_compositor
+wl_subcompositor
+wl_shm
+zwp_linux_dmabuf_v1
+wl_output
+wp_viewporter
+zxdg_output_manager_v1
+xdg_wm_base
+zxdg_decoration_manager_v1
+org_kde_kwin_server_decoration_manager
+wl_seat
+wl_data_device_manager
+zwp_primary_selection_device_manager_v1
+xdg_activation_v1
+wp_linux_drm_syncobj_manager_v1
+zwp_text_input_manager_v3
+wp_cursor_shape_manager_v1
+zwp_pointer_gestures_v1
+zwp_relative_pointer_manager_v1
+zwp_pointer_constraints_v1
+zwp_tablet_manager_v2
+zwp_keyboard_shortcuts_inhibit_manager_v1
+wp_presentation
+zwp_idle_inhibit_manager_v1
+ext_idle_notifier_v1
+zxdg_exporter_v2
+zxdg_importer_v2
+ext_background_effect_manager_v1
+
+# Sandboxed client classification (`wp_security_context_v1` — host apps only)
+wp_security_context_manager_v1
+
+# Privileged first-party shell helpers (`PrivilegedShell` only via `wm-policy-core`)
+ext_session_lock_manager_v1
+zwlr_layer_shell_v1
+zwlr_screencopy_manager_v1
+ext_foreign_toplevel_list_v1
+zwlr_foreign_toplevel_manager_v1
+ext_workspace_manager_v1
+zwlr_output_manager_v1
+zwlr_gamma_control_manager_v1
+zwp_input_method_manager_v2
+wp_drm_lease_device_v1

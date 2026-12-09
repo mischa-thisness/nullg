@@ -22,6 +22,7 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 | :--- | :---: | :---: | :--- |
 | `DR-20261206-TACIT` (2026-12-07) | `A` · 91% | 95% | [Tacit Research Kernel-Checked Machine-Code Optimization: Applicability to PhysProof & NullG](research/DR-20261206-TACIT_tacit_research_physproof_nullg.md) |
 | `DR-20261209-2B02` (2026-12-08) | `A` · 94% | 96.4% | [Integrating `nullg-NoCompiler` (`v0.1.5`) with NullG: AArch64, TCB, Toolchain & Governance](research/DR-20261209-2B02_nocompiler_nullg_evaluation.md) |
+| `EXP-20261209-ANNEAL` (2026-12-09) | Empirical | 100% live | [NC-2 Multi-Kernel ExecSeal Hardening & `google/anneal` (`v0.2.0-alpha.16`) `wayland_wire.rs` Experiment](research/2026-12-09_anneal_experiment_and_nc2_hardening.md) |
 
 ---
 

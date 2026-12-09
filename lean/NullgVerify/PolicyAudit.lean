@@ -623,18 +623,50 @@ def niriConfigLineForbiddenChars (line : List Char) : Bool :=
   containsChars line "cliphist".toList ||
   containsChars line "ext_data_control".toList ||
   containsChars line "wlr_data_control".toList ||
+  containsChars line "mutter_x11_interop".toList ||
+  containsChars line "virtual_keyboard".toList ||
+  containsChars line "virtual_pointer".toList ||
+  containsChars line "DISPLAY=".toList ||
   containsChars line "NOPASSWD".toList
 
+/-- Scan lines inside an `xwayland-satellite { ... }` block until `}`:
+    succeeds iff an active `"off"` line appears inside the block and no `"path"` or `"on"`
+    enables XWayland inside that block. -/
+def scanXwaylandBlockOff (sawOff : Bool) : List (List Char) → Bool
+  | [] => sawOff
+  | l :: rest =>
+    let t := trimChars l
+    if containsChars t "}".toList then
+      sawOff && !containsChars t "path".toList
+    else if containsChars t "path".toList || t == "on".toList then
+      false
+    else
+      scanXwaylandBlockOff (sawOff || t == "off".toList) rest
+
+/-- Require `xwayland-satellite { off }` specifically inside the `xwayland-satellite` block
+    (cannot be spoofed by `focus-ring { off }` elsewhere in `niri-config.kdl`). -/
+def hasDisabledXwaylandBlock : List (List Char) → Bool
+  | [] => false
+  | l :: rest =>
+    let t := trimChars l
+    if startsWithChars t "xwayland-satellite".toList then
+      if containsChars t "off".toList && !containsChars t "path".toList then
+        true
+      else
+        scanXwaylandBlockOff false rest
+    else
+      hasDisabledXwaylandBlock rest
+
 /-- Audit `overlay/usr/share/nullg/niri-config.kdl`:
-    Enforces pure Wayland (`xwayland-satellite` disabled), Boot-to-Antigravity
-    `spawn-at-startup` with native Wayland Ozone + `gnome-libsecret`,
+    Enforces pure Wayland (`xwayland-satellite { off }` inside its block),
+    Boot-to-Antigravity `spawn-at-startup` with native Wayland Ozone + `gnome-libsecret`,
     `open-maximized-to-edges true`, disabled bright `focus-ring`, and rejects
-    `--no-sandbox`, `userpages`, ambient clipboard daemons, and `NOPASSWD`. -/
+    `--no-sandbox`, `userpages`, `DISPLAY=`, ambient clipboard daemons, virtual input,
+    and `NOPASSWD`. -/
 def checkNiriConfigChars (content : List Char) : Bool :=
   let lines := activeSlashLines content
   let noForbidden := lines.all (fun l => !niriConfigLineForbiddenChars l)
-  let hasXwaylandBlock := lines.any (fun l => containsChars l "xwayland-satellite".toList)
-  let hasOffLine := lines.any (fun l => trimChars l == "off".toList)
+  let hasXwaylandOff := hasDisabledXwaylandBlock lines
   let hasAutostartAg := lines.any (fun l =>
     containsChars l "spawn-at-startup".toList &&
     containsChars l "antigravity".toList &&
@@ -643,10 +675,111 @@ def checkNiriConfigChars (content : List Char) : Bool :=
   let hasMaxEdges := lines.any (fun l => containsChars l "open-maximized-to-edges true".toList)
   let hasFocusRing := lines.any (fun l => containsChars l "focus-ring".toList)
   let hasBorder := lines.any (fun l => containsChars l "border".toList)
-  noForbidden && hasXwaylandBlock && hasOffLine && hasAutostartAg && hasMaxEdges && hasFocusRing && hasBorder
+  noForbidden && hasXwaylandOff && hasAutostartAg && hasMaxEdges && hasFocusRing && hasBorder
 
 def checkNiriConfigContent (content : String) : Bool :=
   checkNiriConfigChars content.toList
+
+def niriDropinLineForbiddenChars (line : List Char) : Bool :=
+  let low := toLowerChars line
+  containsChars low "umask=0022".toList ||
+  containsChars low "umask=0002".toList ||
+  containsChars low "umask=0000".toList ||
+  containsChars low "umask=0027".toList ||
+  containsChars low "managedoompreference=none".toList ||
+  containsChars low "privatetmp=yes".toList ||
+  containsChars low "--allow-unprotected-oom".toList ||
+  containsChars line "DISPLAY=".toList ||
+  containsChars low "xwayland".toList
+
+/-- Audit `/usr/lib/systemd/user/niri.service.d/10-nullg-oomd.conf`:
+    Enforces compositor OOM protection (`OOMScoreAdjust=-900`, `ManagedOOMPreference=omit`)
+    and `0700` `$NIRI_SOCKET` hardening (`UMask=0077`); rejects permissive UMasks,
+    `PrivateTmp=yes`, `DISPLAY=`, or XWayland directives. -/
+def checkNiriDropinChars (content : List Char) : Bool :=
+  let lines := activeHashLines content
+  let noForbidden := lines.all (fun l => !niriDropinLineForbiddenChars l)
+  let hasOom := lines.any (fun l => containsChars l "OOMScoreAdjust=-900".toList)
+  let hasOomdOmit := lines.any (fun l => containsChars l "ManagedOOMPreference=omit".toList)
+  let hasUmask := lines.any (fun l => containsChars l "UMask=0077".toList)
+  noForbidden && hasOom && hasOomdOmit && hasUmask
+
+def checkNiriDropinContent (content : String) : Bool :=
+  checkNiriDropinChars content.toList
+
+/-- Strip `#` and `//` comments and blank lines from `wayland-info` dumps or
+    `wayland-globals.list` manifests. -/
+def activeWaylandGlobalLines (content : List Char) : List (List Char) :=
+  (splitLinesChars content).filterMap fun raw =>
+    let trimmed := trimChars raw
+    if trimmed.isEmpty ||
+       startsWithChars trimmed "#".toList ||
+       startsWithChars trimmed "//".toList then
+      none
+    else
+      some trimmed
+
+def extDataControlNeedle : List Char := "ext_data_control".toList
+def wlrDataControlNeedle : List Char := "wlr_data_control".toList
+def fractionalScaleNeedle : List Char := "wp_fractional_scale".toList
+def xwaylandNeedle : List Char := "xwayland".toList
+def mutterX11Needle : List Char := "mutter_x11_interop".toList
+def virtualKeyboardNeedle : List Char := "virtual_keyboard".toList
+def virtualPointerNeedle : List Char := "virtual_pointer".toList
+
+/-- Any active `wayland-info` / `wayland-globals.list` line advertising a hard-banned
+    protocol (ambient clipboard eavesdropping, fractional scale, XWayland/X11 interop,
+    or ambient virtual input injection) fails closed unconditionally. -/
+def waylandGlobalLineForbiddenChars (line : List Char) : Bool :=
+  let low := toLowerChars line
+  containsChars low extDataControlNeedle ||
+  containsChars low wlrDataControlNeedle ||
+  containsChars low fractionalScaleNeedle ||
+  containsChars low xwaylandNeedle ||
+  containsChars low mutterX11Needle ||
+  containsChars low virtualKeyboardNeedle ||
+  containsChars low virtualPointerNeedle
+
+/-- Mandatory Gate 0A + NullG Shell Wayland protocol floor (prevents `CNL-20261207-A518`
+    TB#5 Chromium/Antigravity hangs/crashes and preserves `nullg-login`/`nullg-bar`). -/
+def requiredWaylandGlobals : List (List Char) :=
+  [ "wl_compositor".toList
+  , "wl_subcompositor".toList
+  , "wl_shm".toList
+  , "zwp_linux_dmabuf_v1".toList
+  , "wl_output".toList
+  , "wp_viewporter".toList
+  , "zxdg_output_manager_v1".toList
+  , "xdg_wm_base".toList
+  , "wl_seat".toList
+  , "wl_data_device_manager".toList
+  , "ext_session_lock_manager_v1".toList
+  , "zwlr_layer_shell_v1".toList
+  ]
+
+/-- Audit a captured `wayland-info` / `wl_registry` dump or `overlay/etc/nullg/wayland-globals.list`:
+    1. Rejects ANY active line containing `ext_data_control`, `wlr_data_control`,
+       `wp_fractional_scale`, `xwayland`, `mutter_x11_interop`, `virtual_keyboard`,
+       or `virtual_pointer`.
+    2. Requires every mandatory Gate 0A + NullG Shell protocol floor global to be present. -/
+def checkWaylandGlobalsChars (content : List Char) : Bool :=
+  let lines := activeWaylandGlobalLines content
+  let noForbidden := lines.all (fun l => !waylandGlobalLineForbiddenChars l)
+  let lowerLines := lines.map toLowerChars
+  let hasFloor := requiredWaylandGlobals.all (fun req =>
+    lowerLines.any (fun l => containsChars l req))
+  !(lines.isEmpty) && noForbidden && hasFloor
+
+def checkWaylandGlobalsContent (content : String) : Bool :=
+  checkWaylandGlobalsChars content.toList
+
+def forbiddenWaylandGlobalLines (content : String) : List String :=
+  ((activeWaylandGlobalLines content.toList).filter waylandGlobalLineForbiddenChars).map String.ofList
+
+def missingWaylandFloorGlobals (content : String) : List String :=
+  let lowerLines := (activeWaylandGlobalLines content.toList).map toLowerChars
+  (requiredWaylandGlobals.filter (fun req =>
+    !(lowerLines.any (fun l => containsChars l req)))).map String.ofList
 
 def barServiceLineForbiddenChars (line : List Char) : Bool :=
   containsChars line "PrivateTmp=yes".toList ||
@@ -986,10 +1119,115 @@ theorem niri_and_bar_examples_sound :
     checkNiriConfigChars
       "xwayland-satellite {\noff\n}\nspawn-at-startup \"antigravity\" \"--ozone-platform=wayland\" \"--password-store=gnome-libsecret\"\nopen-maximized-to-edges true\nfocus-ring {\noff\n}\nborder {\non\n}\n".toList = true ∧
     checkNiriConfigChars
+      "xwayland-satellite {\npath \"/usr/bin/xwayland-satellite\"\n}\nspawn-at-startup \"antigravity\" \"--ozone-platform=wayland\" \"--password-store=gnome-libsecret\"\nopen-maximized-to-edges true\nfocus-ring {\noff\n}\nborder {\non\n}\n".toList = false ∧
+    checkNiriConfigChars
       "xwayland-satellite {\noff\n}\nspawn-at-startup \"antigravity\" \"--no-sandbox\" \"--ozone-platform=wayland\" \"--password-store=gnome-libsecret\"\nopen-maximized-to-edges true\nfocus-ring {\noff\n}\nborder {\non\n}\n".toList = false ∧
     checkBarServiceChars
       "Type=notify\n/usr/bin/nullg-bar --require-oom-protect\nOOMScoreAdjust=-500\nManagedOOMPreference=omit\nRestart=always\nNoNewPrivileges=yes\nWantedBy=graphical-session.target\n".toList = true ∧
     checkBarServiceChars "waybar\n".toList = false := by
+  decide
+
+/-- Universally quantified soundness: ANY active line in `niri.service.d/10-nullg-oomd.conf`
+    matching `niriDropinLineForbiddenChars` (e.g. permissive `UMask=0022`, `PrivateTmp=yes`,
+    `DISPLAY=`, or `xwayland`) causes `checkNiriDropinChars` to reject fail-closed. -/
+theorem niri_dropin_rejects_forbidden_line (content : List Char) (line : List Char)
+    (hmem : line ∈ activeHashLines content)
+    (hbad : niriDropinLineForbiddenChars line = true) :
+    checkNiriDropinChars content = false := by
+  unfold checkNiriDropinChars
+  cases hall : (activeHashLines content).all (fun l => !niriDropinLineForbiddenChars l)
+  · simp only [hall, Bool.false_and]
+  · have htrue := List.all_eq_true.mp hall line hmem
+    rw [hbad] at htrue
+    cases htrue
+
+theorem niri_dropin_examples_sound :
+    checkNiriDropinChars
+      "[Service]\nOOMScoreAdjust=-900\nManagedOOMPreference=omit\nUMask=0077\n".toList = true ∧
+    checkNiriDropinChars
+      "[Service]\nOOMScoreAdjust=-900\nManagedOOMPreference=omit\nUMask=0022\n".toList = false ∧
+    checkNiriDropinChars
+      "[Service]\nOOMScoreAdjust=-900\nManagedOOMPreference=omit\n".toList = false := by
+  decide
+
+/-- Universally quantified soundness: ANY active line in a `wayland-info` capture or
+    `wayland-globals.list` manifest matching `waylandGlobalLineForbiddenChars` causes
+    `checkWaylandGlobalsChars` to reject fail-closed. -/
+theorem wayland_globals_rejects_forbidden_line (content : List Char) (line : List Char)
+    (hmem : line ∈ activeWaylandGlobalLines content)
+    (hbad : waylandGlobalLineForbiddenChars line = true) :
+    checkWaylandGlobalsChars content = false := by
+  unfold checkWaylandGlobalsChars
+  cases hall : (activeWaylandGlobalLines content).all (fun l => !waylandGlobalLineForbiddenChars l)
+  · simp only [hall, Bool.and_false, Bool.false_and]
+  · have htrue := List.all_eq_true.mp hall line hmem
+    rw [hbad] at htrue
+    cases htrue
+
+/-- Universally quantified soundness: ANY active line advertising `ext_data_control`
+    (ambient clipboard eavesdropping) is rejected unconditionally. -/
+theorem wayland_globals_rejects_ext_data_control (content : List Char) (line : List Char)
+    (hmem : line ∈ activeWaylandGlobalLines content)
+    (h : containsChars (toLowerChars line) extDataControlNeedle = true) :
+    checkWaylandGlobalsChars content = false := by
+  apply wayland_globals_rejects_forbidden_line content line hmem
+  unfold waylandGlobalLineForbiddenChars
+  simp [h]
+
+/-- Universally quantified soundness: ANY active line advertising `wlr_data_control`
+    (legacy ambient clipboard eavesdropping) is rejected unconditionally. -/
+theorem wayland_globals_rejects_wlr_data_control (content : List Char) (line : List Char)
+    (hmem : line ∈ activeWaylandGlobalLines content)
+    (h : containsChars (toLowerChars line) wlrDataControlNeedle = true) :
+    checkWaylandGlobalsChars content = false := by
+  apply wayland_globals_rejects_forbidden_line content line hmem
+  unfold waylandGlobalLineForbiddenChars
+  simp [h]
+
+/-- Universally quantified soundness: ANY active line advertising `wp_fractional_scale`
+    is rejected unconditionally (locked integer `scale=2` invariant). -/
+theorem wayland_globals_rejects_fractional_scale (content : List Char) (line : List Char)
+    (hmem : line ∈ activeWaylandGlobalLines content)
+    (h : containsChars (toLowerChars line) fractionalScaleNeedle = true) :
+    checkWaylandGlobalsChars content = false := by
+  apply wayland_globals_rejects_forbidden_line content line hmem
+  unfold waylandGlobalLineForbiddenChars
+  simp [h]
+
+/-- Universally quantified soundness: ANY active line advertising `xwayland` or
+    `mutter_x11_interop` is rejected unconditionally (zero-XWayland invariant). -/
+theorem wayland_globals_rejects_x11_interop (content : List Char) (line : List Char)
+    (hmem : line ∈ activeWaylandGlobalLines content)
+    (h : containsChars (toLowerChars line) xwaylandNeedle = true ∨
+         containsChars (toLowerChars line) mutterX11Needle = true) :
+    checkWaylandGlobalsChars content = false := by
+  apply wayland_globals_rejects_forbidden_line content line hmem
+  unfold waylandGlobalLineForbiddenChars
+  rcases h with hx | hm
+  · simp [hx]
+  · simp [hm]
+
+/-- Universally quantified soundness: ANY active line advertising `virtual_keyboard` or
+    `virtual_pointer` is rejected unconditionally (no ambient input injection). -/
+theorem wayland_globals_rejects_virtual_input (content : List Char) (line : List Char)
+    (hmem : line ∈ activeWaylandGlobalLines content)
+    (h : containsChars (toLowerChars line) virtualKeyboardNeedle = true ∨
+         containsChars (toLowerChars line) virtualPointerNeedle = true) :
+    checkWaylandGlobalsChars content = false := by
+  apply wayland_globals_rejects_forbidden_line content line hmem
+  unfold waylandGlobalLineForbiddenChars
+  rcases h with hk | hp
+  · simp [hk]
+  · simp [hp]
+
+set_option maxRecDepth 4096 in
+theorem wayland_globals_examples_sound :
+    checkWaylandGlobalsChars
+      "interface: 'wl_compositor', version: 6\nwl_subcompositor\nwl_shm\nzwp_linux_dmabuf_v1\nwl_output\nwp_viewporter\nzxdg_output_manager_v1\nxdg_wm_base\nwl_seat\nwl_data_device_manager\next_session_lock_manager_v1\nzwlr_layer_shell_v1\n".toList = true ∧
+    checkWaylandGlobalsChars
+      "wl_compositor\nwl_subcompositor\nwl_shm\nzwp_linux_dmabuf_v1\nwl_output\nwp_viewporter\nzxdg_output_manager_v1\nxdg_wm_base\nwl_seat\nwl_data_device_manager\next_session_lock_manager_v1\nzwlr_layer_shell_v1\ninterface: 'ext_data_control_manager_v1', version: 1\n".toList = false ∧
+    checkWaylandGlobalsChars
+      "wl_compositor\nwl_subcompositor\nwl_shm\nzwp_linux_dmabuf_v1\nwp_viewporter\nzxdg_output_manager_v1\nxdg_wm_base\nwl_seat\nwl_data_device_manager\next_session_lock_manager_v1\nzwlr_layer_shell_v1\n".toList = false := by
   decide
 
 end NullgVerify.PolicyAudit
