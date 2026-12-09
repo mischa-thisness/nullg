@@ -3,7 +3,7 @@
 
 pkgname=nullg-base
 pkgver=0.1.0
-pkgrel=2
+pkgrel=3
 pkgdesc='NullG base policy bundle: net-policy-core firewall, zero-NOPASSWD sudoers, btrfs-overlayfs initrd hook, zram/oomd, and niri hardening'
 arch=('aarch64')
 url='https://github.com/mischa-thisness/nullg'
@@ -31,6 +31,7 @@ backup=(
   'etc/sysctl.d/90-nullg-zram.conf'
   'etc/systemd/oomd.conf.d/10-nullg.conf'
   'etc/systemd/resolved.conf.d/10-nullg-dns.conf'
+  'etc/mkinitcpio.conf.d/94-nullg-esp-compression.conf'
   'etc/mkinitcpio.conf.d/95-nullg-overlayfs.conf'
 )
 install=nullg-base.install
@@ -77,7 +78,9 @@ package() {
   install -Dm0440 "$root/overlay/etc/sudoers.d/10-nullg-sudoers" \
     "$pkgdir/etc/sudoers.d/10-nullg-sudoers"
 
-  # 3. Gate 0C systemd-native btrfs-overlayfs mkinitcpio hook
+  # 3. Gate 0C systemd-native btrfs-overlayfs mkinitcpio hook & 511 MiB ESP initramfs compression
+  install -Dm0644 "$root/overlay/etc/mkinitcpio.conf.d/94-nullg-esp-compression.conf" \
+    "$pkgdir/etc/mkinitcpio.conf.d/94-nullg-esp-compression.conf"
   install -Dm0644 "$root/overlay/etc/mkinitcpio.conf.d/95-nullg-overlayfs.conf" \
     "$pkgdir/etc/mkinitcpio.conf.d/95-nullg-overlayfs.conf"
   install -Dm0644 "$root/overlay/usr/lib/initcpio/install/btrfs-overlayfs" \

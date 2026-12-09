@@ -14,9 +14,10 @@ use crate::schema::{
 };
 use crate::sysops::SystemOps;
 use boot_policy_core::{
-    abort_or_rollback_trial, confirm_trial, esp_headroom_ok, esp_used_bytes, fsck_vfat_exit_ok,
-    gc_prune_one, limine_default_gen, select_gc_victim, stage_trial, state_well_formed,
-    BootSystemState, ConfirmationBackend, EspBudget, PolicyError, SCHEMA_VERSION,
+    abort_or_rollback_trial, active_slot_count, confirm_trial, empty_slot, esp_headroom_ok,
+    esp_used_bytes, fsck_vfat_exit_ok, gc_prune_one, limine_default_gen, select_gc_victim,
+    stage_trial, state_well_formed, BootSystemState, ConfirmationBackend, EspBudget, PolicyError,
+    SCHEMA_VERSION,
 };
 use serde::Serialize;
 use std::fs;
@@ -706,15 +707,38 @@ impl<S: SystemOps> BootManager<S> {
     }
 
     /// Prune one safe GC victim selected strictly by `boot_policy_core::select_gc_victim`.
+    ///
+    /// Uses `boot_policy_core::gc_prune_one` directly whenever `before_policy` is already
+    /// well-formed. If external firmware growth on the ESP (such as an upstream Stage 2
+    /// `m1n1/boot.bin.next` trial) temporarily pushed a multi-slot ESP below the `30%`
+    /// headroom floor, removes only the `select_gc_victim`-approved superseded slot and
+    /// strictly requires `boot_policy_core::state_well_formed(&after_policy)` to hold
+    /// before persisting.
     pub fn gc_one(&self) -> Result<u32, BootctlError> {
         let (_coord, existing_manifests, before_policy, _stage2) =
             self.load_state_and_manifests(true)?;
+
+        if !before_policy.stage2_boot_bin_present || !before_policy.stage2_boot_old_preserved {
+            return Err(BootctlError::Policy(PolicyError::Stage2BackupMissing));
+        }
 
         let victim_idx = select_gc_victim(&before_policy)
             .ok_or(BootctlError::Policy(PolicyError::NoSafeGcVictim))?;
         let victim_gen_id = before_policy.slots[victim_idx].generation_id;
 
-        let after_policy = gc_prune_one(before_policy)?;
+        let after_policy = if state_well_formed(&before_policy) {
+            gc_prune_one(before_policy)?
+        } else {
+            // Only permit headroom-recovery GC when removing the single verified safe
+            // victim restores every Lean-verified invariant (`state_well_formed == true`).
+            let mut recovered = before_policy;
+            recovered.slots[victim_idx] = empty_slot();
+            if !state_well_formed(&recovered) {
+                return Err(BootctlError::Policy(PolicyError::InvalidState));
+            }
+            recovered
+        };
+
         let (next_coord, retained_manifests) =
             from_policy_state(&after_policy, &existing_manifests, None);
 
@@ -726,12 +750,21 @@ impl<S: SystemOps> BootManager<S> {
         )?;
 
         remove_generation_dir_safely(&self.esp_dir, victim_gen_id)?;
+        let fsck_code = self.sys.run_fsck_vfat(&self.esp_dir)?;
+        if !fsck_vfat_exit_ok(fsck_code) {
+            return Err(BootctlError::FsckFailed {
+                exit_code: fsck_code,
+            });
+        }
         Ok(victim_gen_id)
     }
 
     /// `nullg-update` orchestrated transaction:
     /// 1. Fail closed if not running with interactive root privileges.
-    /// 2. Verify existing ESP state & Stage 2 backup before making changes.
+    /// 2. Verify existing ESP state & Stage 2 backup (recovering ESP headroom via
+    ///    verified `gc_one` if an external Stage 2 trial pushed a multi-slot ESP
+    ///    below 30%, and proactively pruning a superseded slot before `pacman -Syu`
+    ///    when headroom margin above 30% is below 48 MiB).
     /// 3. Create pre-update RO Snapper snapshot and verify `ro=true`.
     /// 4. Run `pacman -Syu` (unless `skip_pacman`).
     /// 5. Stage new lockstep generation via `boot-policy-core`, arm
@@ -745,12 +778,37 @@ impl<S: SystemOps> BootManager<S> {
         }
 
         // Pre-flight ESP & policy check before creating snapshot or running pacman.
-        let (_coord, _manifests, pre_policy, _stage2) = self.load_state_and_manifests(true)?;
+        let (_coord, _manifests, mut pre_policy, _stage2) = self.load_state_and_manifests(true)?;
         if pre_policy.pending_trial_gen != 0 {
             return Err(BootctlError::Policy(PolicyError::TrialAlreadyPending));
         }
         if !state_well_formed(&pre_policy) {
+            if select_gc_victim(&pre_policy).is_some() {
+                self.gc_one()?;
+                let (_, _, refreshed, _) = self.load_state_and_manifests(true)?;
+                pre_policy = refreshed;
+            } else {
+                return Err(BootctlError::Policy(PolicyError::InvalidState));
+            }
+        }
+        if !state_well_formed(&pre_policy) {
             return Err(BootctlError::Policy(PolicyError::InvalidState));
+        }
+
+        // Proactively reclaim an eligible superseded slot BEFORE `pacman -Syu` on tight
+        // ESPs (< 48 MiB margin above the 30% floor) so upstream Stage 2 trials such as
+        // `asahi-scripts`'s `m1n1/boot.bin.next` cannot push 2 existing slots below 30%.
+        if !req.skip_pacman
+            && active_slot_count(&pre_policy) >= 2
+            && select_gc_victim(&pre_policy).is_some()
+        {
+            const PROACTIVE_GC_MARGIN_BYTES: u64 = 48 * 1024 * 1024;
+            let used = esp_used_bytes(&pre_policy).unwrap_or(pre_policy.esp.total_bytes);
+            let free = pre_policy.esp.total_bytes.saturating_sub(used);
+            let floor_30pct = pre_policy.esp.total_bytes.saturating_mul(30).div_ceil(100);
+            if free.saturating_sub(floor_30pct) < PROACTIVE_GC_MARGIN_BYTES {
+                self.gc_one()?;
+            }
         }
 
         let root_uuid = if req.root_uuid.trim().is_empty() {

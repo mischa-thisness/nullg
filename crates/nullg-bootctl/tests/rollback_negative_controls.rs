@@ -50,8 +50,8 @@ impl Drop for TempDir {
 }
 
 struct MockSystemOps {
-    budget: EspBudget,
-    simulated_gen_bytes: Option<u64>,
+    budget: Mutex<EspBudget>,
+    simulated_gen_bytes: Mutex<Option<u64>>,
     fsck_exit_code: Mutex<u32>,
     oneshot: Mutex<Option<String>>,
     loader_selected: Mutex<Option<String>>,
@@ -62,6 +62,7 @@ struct MockSystemOps {
     snapshots_ro: Mutex<bool>,
     interactive_root: Mutex<bool>,
     pacman_calls: Mutex<u32>,
+    pacman_baseline_delta: Mutex<u64>,
     hook_mask: Mutex<Option<String>>,
     boot_confirm_enabled: Mutex<bool>,
 }
@@ -69,11 +70,11 @@ struct MockSystemOps {
 impl MockSystemOps {
     fn j516s_511mib() -> Self {
         Self {
-            budget: EspBudget {
+            budget: Mutex::new(EspBudget {
                 total_bytes: J516S_ESP_TOTAL_BYTES,
                 fixed_baseline_bytes: J516S_FIXED_BASELINE_BYTES,
-            },
-            simulated_gen_bytes: Some(J516S_GEN_BYTES),
+            }),
+            simulated_gen_bytes: Mutex::new(Some(J516S_GEN_BYTES)),
             fsck_exit_code: Mutex::new(0),
             oneshot: Mutex::new(None),
             loader_selected: Mutex::new(None),
@@ -84,14 +85,15 @@ impl MockSystemOps {
             snapshots_ro: Mutex::new(true),
             interactive_root: Mutex::new(true),
             pacman_calls: Mutex::new(0),
+            pacman_baseline_delta: Mutex::new(0),
             hook_mask: Mutex::new(None),
             boot_confirm_enabled: Mutex::new(false),
         }
     }
 
     fn esp_640mib() -> Self {
-        let mut s = Self::j516s_511mib();
-        s.budget.total_bytes = 640 * 1024 * 1024;
+        let s = Self::j516s_511mib();
+        s.budget.lock().unwrap().total_bytes = 640 * 1024 * 1024;
         s
     }
 
@@ -122,11 +124,11 @@ impl MockSystemOps {
 
 impl SystemOps for MockSystemOps {
     fn esp_budget(&self, _esp_dir: &Path) -> Result<EspBudget, BootctlError> {
-        Ok(self.budget)
+        Ok(*self.budget.lock().unwrap())
     }
 
     fn measure_generation_bytes(&self, esp_dir: &Path, gen_id: u32) -> Result<u64, BootctlError> {
-        if let Some(sim) = self.simulated_gen_bytes {
+        if let Some(sim) = *self.simulated_gen_bytes.lock().unwrap() {
             return Ok(sim);
         }
         let dir = esp_dir.join("NullG").join(gen_dir_name(gen_id));
@@ -141,7 +143,7 @@ impl SystemOps for MockSystemOps {
                 return Err(BootctlError::IntegrityFailed("empty artifact".to_owned()));
             }
         }
-        if let Some(sim) = self.simulated_gen_bytes {
+        if let Some(sim) = *self.simulated_gen_bytes.lock().unwrap() {
             return Ok(sim);
         }
         Ok(paths.iter().map(|p| fs::metadata(p).unwrap().len()).sum::<u64>() + 4096)
@@ -194,6 +196,10 @@ impl SystemOps for MockSystemOps {
 
     fn run_pacman_update(&self) -> Result<(), BootctlError> {
         *self.pacman_calls.lock().unwrap() += 1;
+        let delta = *self.pacman_baseline_delta.lock().unwrap();
+        if delta > 0 {
+            self.budget.lock().unwrap().fixed_baseline_bytes += delta;
+        }
         Ok(())
     }
 
@@ -1290,6 +1296,103 @@ fn esp_handoff_enforces_preconditions_and_roundtrips_reversibly() {
     assert!(reverted.restored_aurora_state);
     assert!(aurora_dir.join("state").is_file());
     assert!(!aurora_dir.join("state.pre-nullg").exists());
+}
+
+#[test]
+fn esp_baseline_growth_recovery_gc_and_proactive_pre_pacman_gc_preserve_30pct_floor() {
+    let dir = TempDir::new("m1n1-trial-gc");
+    let esp = dir.path().join("esp");
+    let boot = dir.path().join("boot");
+    fs::create_dir_all(&boot).unwrap();
+    let k_src = boot.join("vmlinuz-linux-aurora");
+    let i_src = boot.join("initramfs-linux-aurora.img");
+    fs::write(&k_src, b"KERNEL-7.3.0-57").unwrap();
+    fs::write(&i_src, b"INITRAMFS-XZ-COMPRESSED").unwrap();
+
+    seed_confirmed_g1_esp(&esp, true);
+    let mgr = BootManager::new(&esp, MockSystemOps::j516s_511mib());
+    // Model live j516s empirical baseline (~249 MB) + 2 slots (~54 MiB xz each)
+    mgr.sys().budget.lock().unwrap().fixed_baseline_bytes = 248_830_000;
+    *mgr.sys().simulated_gen_bytes.lock().unwrap() = Some(53_900_000);
+
+    // Stage and confirm G2 so ESP holds 2 confirmed slots (G1 + G2)
+    let s2 = mgr
+        .stage(&StageRequest {
+            pkgbase: "linux-aurora".to_owned(),
+            kernel_release: "7.3.0-1-56-ARCH".to_owned(),
+            protocol: ManifestProtocol::Linux,
+            kernel_src: Some(k_src.clone()),
+            initramfs_src: Some(i_src.clone()),
+            uki_src: None,
+            root_uuid: "678b734a-d1dc-4cf4-b3fd-910f74c0b2fa".to_owned(),
+            snapper_id: 2,
+            root_ro: false,
+            extra_cmdline: String::new(),
+            title_override: None,
+        })
+        .unwrap();
+    mgr.confirm(Some(s2.staged_generation_id)).unwrap();
+    assert_eq!(mgr.status().unwrap().generations.len(), 2);
+
+    // Case 1: Simulate upstream asahi-scripts growing fixed baseline by +14 MiB
+    // (m1n1/boot.bin.next) when 2 large 61.5 MB slots were present -> dips < 30%.
+    *mgr.sys().simulated_gen_bytes.lock().unwrap() = Some(61_400_000);
+    mgr.sys().budget.lock().unwrap().fixed_baseline_bytes = 262_840_000;
+    let st_dipped = mgr.status().unwrap();
+    assert!(!st_dipped.esp_headroom_ok);
+    assert!(!st_dipped.state_well_formed);
+
+    // Recovery gc_one() prunes superseded G1 (leaving confirmed G2 + m1n1/boot.bin.old intact)
+    // and restores full Lean-verified state_well_formed == true (>= 30% free ESP).
+    let pruned = mgr.gc_one().expect("recovery gc must prune superseded G1");
+    assert_eq!(pruned, 1);
+    let st_rec = mgr.status().unwrap();
+    assert!(st_rec.state_well_formed);
+    assert!(st_rec.esp_headroom_ok);
+    assert!(st_rec.esp_free_percent >= 30);
+    assert_eq!(st_rec.active_confirmed_generation, 2);
+
+    // Case 2: Proactive pre-pacman GC on tight 511 MiB ESP when pacman -Syu adds +14 MB m1n1.next
+    mgr.sys().budget.lock().unwrap().fixed_baseline_bytes = 248_830_000;
+    *mgr.sys().simulated_gen_bytes.lock().unwrap() = Some(53_900_000);
+    let s3 = mgr
+        .stage(&StageRequest {
+            pkgbase: "linux-aurora".to_owned(),
+            kernel_release: "7.3.0-1-56-ARCH".to_owned(),
+            protocol: ManifestProtocol::Linux,
+            kernel_src: Some(k_src.clone()),
+            initramfs_src: Some(i_src.clone()),
+            uki_src: None,
+            root_uuid: "678b734a-d1dc-4cf4-b3fd-910f74c0b2fa".to_owned(),
+            snapper_id: 3,
+            root_ro: false,
+            extra_cmdline: String::new(),
+            title_override: None,
+        })
+        .unwrap();
+    mgr.confirm(Some(s3.staged_generation_id)).unwrap();
+    assert_eq!(mgr.status().unwrap().generations.len(), 2);
+
+    *mgr.sys().pacman_baseline_delta.lock().unwrap() = 14_000_000;
+    let upd = mgr
+        .update(&UpdateRequest {
+            pkgbase: "linux-aurora".to_owned(),
+            boot_dir: boot.clone(),
+            root_uuid: "678b734a-d1dc-4cf4-b3fd-910f74c0b2fa".to_owned(),
+            protocol: ManifestProtocol::Linux,
+            skip_pacman: false,
+            kernel_release_override: Some("7.3.0-1-57-ARCH".to_owned()),
+            root_ro: false,
+            extra_cmdline: String::new(),
+        })
+        .expect("proactive pre-pacman GC must absorb +14MB m1n1 trial cleanly");
+    assert_eq!(upd.stage.staged_generation_id, 4);
+    assert_eq!(upd.stage.default_generation_id, 3);
+    let st_final = mgr.status().unwrap();
+    assert!(st_final.state_well_formed);
+    assert!(st_final.esp_headroom_ok);
+    assert!(st_final.esp_free_percent >= 30);
+    assert_eq!(st_final.generations.len(), 2);
 }
 
 
