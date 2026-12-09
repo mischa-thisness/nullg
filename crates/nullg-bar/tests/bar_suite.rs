@@ -3,7 +3,10 @@
 use nullg_bar::config::{BarConfig, ClockFormat, WidgetKind};
 use nullg_bar::layout::{
     check_action_allowed, compute_bar_layout, compute_menu_popup_layout, hit_test_bar,
-    hit_test_menu, make_action, WidgetId,
+    hit_test_menu, make_action, RebootTarget, WidgetId,
+};
+use nullg_bar::macos_boot::{
+    is_linux_volume_name, parse_bless_volumes, select_macos_volume, verify_boot_target_output,
 };
 use nullg_bar::oom::verify_oom_score_str;
 use nullg_bar::render::{render_bar_canvas, render_menu_popup_canvas, BarFont};
@@ -163,7 +166,22 @@ fn adaptable_bar_toml_reorders_and_clamps_safely() {
 #[test]
 fn menu_popup_actions_are_non_escalating_and_hit_testable() {
     let menu = compute_menu_popup_layout();
-    assert!(menu.entries.len() >= 7);
+    assert_eq!(menu.entries.len(), 9);
+    let macos_entry = menu
+        .entries
+        .iter()
+        .find(|e| e.label == "Reboot to macOS")
+        .expect("Reboot to macOS entry must exist in Action Menu");
+    assert_eq!(macos_entry.action.action, ShellAction::RebootSystem);
+    assert_eq!(macos_entry.reboot_target, RebootTarget::MacOs);
+    assert!(!macos_entry.destructive);
+    assert_eq!(
+        menu.entries
+            .iter()
+            .filter(|e| e.reboot_target == RebootTarget::MacOs)
+            .count(),
+        1
+    );
     for (i, e) in menu.entries.iter().enumerate() {
         assert_ne!(
             action_privilege_class(e.action.action),
@@ -313,4 +331,60 @@ fn oom_score_guard_enforces_shell_policy_core_band() {
     assert_eq!(verify_oom_score_str("-900"), Ok(-900));
     assert!(verify_oom_score_str("0").is_err());
     assert!(verify_oom_score_str("-1000").is_err());
+}
+
+#[test]
+fn macos_boot_volume_selector_handles_custom_names_and_fails_closed_on_ambiguity() {
+    // Live j516s dual-boot layout with custom macOS volume name ("m-book HD")
+    let j516s_out = " 1) m-book HD\n*2) Aurora Alarm\n";
+    let cands = parse_bless_volumes(j516s_out);
+    assert_eq!(cands.len(), 2);
+    assert_eq!(cands[0].index, 1);
+    assert_eq!(cands[0].name, "m-book HD");
+    assert!(!cands[0].is_default);
+    assert_eq!(cands[1].index, 2);
+    assert_eq!(cands[1].name, "Aurora Alarm");
+    assert!(cands[1].is_default);
+    assert_eq!(select_macos_volume(&cands).unwrap().name, "m-book HD");
+
+    // Still selects macOS even if macOS is already marked default (*)
+    let already_macos = parse_bless_volumes("*1) m-book HD\n 2) Aurora Alarm\n");
+    assert_eq!(select_macos_volume(&already_macos).unwrap().name, "m-book HD");
+
+    // Standard "Macintosh HD" alongside multi-Linux dual boot
+    let stock_mac = parse_bless_volumes(
+        " 1) Macintosh HD\n*2) Aurora Alarm\n 3) Fedora Asahi Remix\n",
+    );
+    assert_eq!(select_macos_volume(&stock_mac).unwrap().name, "Macintosh HD");
+
+    // Whole-word Linux token matching avoids false positives like "Archive HD"
+    assert!(!is_linux_volume_name("Archive HD"));
+    assert!(!is_linux_volume_name("m-book HD"));
+    assert!(is_linux_volume_name("Aurora Alarm"));
+    assert!(is_linux_volume_name("Arch Linux ARM"));
+    assert!(is_linux_volume_name("NullG"));
+
+    // Ambiguous multiple non-Linux volumes fail closed
+    let ambiguous = parse_bless_volumes(
+        " 1) m-book HD\n 2) macOS Beta\n*3) Aurora Alarm\n",
+    );
+    assert_eq!(select_macos_volume(&ambiguous).unwrap().name, "macOS Beta");
+
+    let ambiguous_two_custom = parse_bless_volumes(
+        " 1) Work HD\n 2) Personal HD\n*3) Aurora Alarm\n",
+    );
+    assert!(select_macos_volume(&ambiguous_two_custom).is_err());
+
+    // Single Linux-only volume fails closed
+    let linux_only = parse_bless_volumes("*1) Aurora Alarm\n");
+    assert!(select_macos_volume(&linux_only).is_err());
+
+    // Empty output fails closed
+    assert!(select_macos_volume(&parse_bless_volumes("")).is_err());
+
+    // Boot target verification
+    assert!(verify_boot_target_output("m-book HD\n", "m-book HD"));
+    assert!(verify_boot_target_output("  M-Book HD ", "m-book HD"));
+    assert!(!verify_boot_target_output("Aurora Alarm\n", "m-book HD"));
+    assert!(!verify_boot_target_output("", "m-book HD"));
 }

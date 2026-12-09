@@ -18,6 +18,8 @@ pub mod config;
 #[forbid(unsafe_code)]
 pub mod layout;
 #[forbid(unsafe_code)]
+pub mod macos_boot;
+#[forbid(unsafe_code)]
 pub mod oom;
 #[forbid(unsafe_code)]
 pub mod render;

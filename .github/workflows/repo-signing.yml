@@ -87,7 +87,7 @@ jobs:
           cargo build --release --locked --target aarch64-unknown-linux-gnu \
             -p nullg-login -p nullg-bar -p nullg-opbroker --bins -p nullg-confinement -p nullg-firewall
           mkdir -p out/aarch64-bin
-          cp target/aarch64-unknown-linux-gnu/release/{nullg-bootctl,nullg-login,nullg-bar,nullg-opbroker,nullg-op-read,nullg-confinement,nullg-apply-firewall} out/aarch64-bin/
+          cp target/aarch64-unknown-linux-gnu/release/{nullg-bootctl,nullg-login,nullg-bar,nullg-reboot-macos,nullg-opbroker,nullg-op-read,nullg-confinement,nullg-apply-firewall} out/aarch64-bin/
           file out/aarch64-bin/*
           sha256sum out/aarch64-bin/* > out/aarch64-bin/SHA256SUMS
       - name: Build Arch ARM .pkg.tar.zst archives in isolated container

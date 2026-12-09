@@ -13,7 +13,7 @@
 use crate::config::{BarConfig, ClockFormat};
 use crate::layout::{
     check_action_allowed, compute_bar_layout, compute_menu_popup_layout, hit_test_bar,
-    hit_test_menu, BarLayout, MenuPopupLayout, WidgetId,
+    hit_test_menu, BarLayout, MenuPopupLayout, RebootTarget, WidgetId,
 };
 use crate::render::{render_bar_canvas, render_menu_popup_canvas, BarFont, Canvas};
 use crate::telemetry::{
@@ -433,10 +433,24 @@ fn spawn_detached(program: &str, args: &[&str]) {
         .spawn();
 }
 
+/// Ask `niri` over `$NIRI_SOCKET` to spawn a command in the compositor's session
+/// context (`NoNewPrivs=0`), keeping `nullg-bar` strictly under `NoNewPrivileges=yes`.
+fn spawn_via_niri(command: &[&str]) -> bool {
+    let payload = serde_json::json!({
+        "Action": {
+            "Spawn": {
+                "command": command,
+            }
+        }
+    });
+    send_niri_ipc_request(&payload.to_string()).is_some()
+}
+
 /// Execute a Lean-4-authorized Action Bar request (`check_action_allowed` MUST
 /// pass before reaching any side effect; zero shell strings or root escalation).
 fn execute_action(
     req: ActionRequest,
+    reboot_target: RebootTarget,
     tel: &mut BarTelemetry,
     session_locked: bool,
 ) -> bool {
@@ -485,7 +499,16 @@ fn execute_action(
             false
         }
         ShellAction::RebootSystem => {
-            spawn_detached("systemctl", &["reboot"]);
+            match reboot_target {
+                RebootTarget::Default => spawn_detached("systemctl", &["reboot"]),
+                RebootTarget::MacOs => {
+                    if !spawn_via_niri(&["/usr/bin/pkexec", "/usr/lib/nullg/nullg-reboot-macos"]) {
+                        eprintln!(
+                            "nullg-bar: failed to dispatch Reboot to macOS via niri IPC"
+                        );
+                    }
+                }
+            }
             false
         }
         ShellAction::PowerOffSystem => {
@@ -1381,9 +1404,10 @@ impl WaylandBarApp {
         };
 
         // Click inside dropdown Action Menu popup
-        if let Some(action) = self.menu_popup.as_ref().and_then(|p| {
+        if let Some((action, reboot_target)) = self.menu_popup.as_ref().and_then(|p| {
             if p.surface_id == surf {
-                hit_test_menu(&p.layout, self.pointer_x, self.pointer_y).map(|(_, e)| e.action)
+                hit_test_menu(&p.layout, self.pointer_x, self.pointer_y)
+                    .map(|(_, e)| (e.action, e.reboot_target))
             } else {
                 None
             }
@@ -1391,7 +1415,7 @@ impl WaylandBarApp {
             self.close_menu_popup()?;
             if action.action == ShellAction::ReloadConfig {
                 self.reload_config_from_disk()?;
-            } else if execute_action(action, &mut self.tel, false) {
+            } else if execute_action(action, reboot_target, &mut self.tel, false) {
                 self.dirty_all = true;
             }
             return Ok(());
@@ -1413,7 +1437,7 @@ impl WaylandBarApp {
                     if self.menu_popup.is_some() {
                         self.close_menu_popup()?;
                     }
-                    if execute_action(req, &mut self.tel, false) {
+                    if execute_action(req, RebootTarget::Default, &mut self.tel, false) {
                         self.dirty_all = true;
                     }
                 }
@@ -1438,7 +1462,7 @@ impl WaylandBarApp {
             .and_then(|l| hit_test_bar(l, self.pointer_x, self.pointer_y))
             .and_then(|w| if up { w.scroll_up_action } else { w.scroll_down_action });
         if let Some(req) = action {
-            if execute_action(req, &mut self.tel, false) {
+            if execute_action(req, RebootTarget::Default, &mut self.tel, false) {
                 self.dirty_all = true;
             }
         }

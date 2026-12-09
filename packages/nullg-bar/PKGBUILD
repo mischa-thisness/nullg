@@ -3,12 +3,16 @@
 
 pkgname=nullg-bar
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='NullG pure-Rust notch-aware adaptable Wayland top Action Bar governed by Lean-4-verified shell-policy-core'
 arch=('aarch64')
 url='https://github.com/mischa-thisness/nullg'
 license=('MIT')
 depends=('glibc' 'niri' 'wireplumber' 'iw')
+optdepends=(
+  'aurora-bless: Apple Silicon startup-disk switch for Reboot to macOS'
+  'polkit: local active-seat authorization for one-click Reboot to macOS'
+)
 makedepends=()
 install=nullg-bar.install
 options=('!debug' '!strip')
@@ -25,28 +29,39 @@ build() {
       echo "missing prebuilt binary: ${NULLG_PREBUILT_DIR}/nullg-bar" >&2
       return 1
     }
+    [[ -x "${NULLG_PREBUILT_DIR}/nullg-reboot-macos" ]] || {
+      echo "missing prebuilt binary: ${NULLG_PREBUILT_DIR}/nullg-reboot-macos" >&2
+      return 1
+    }
     return 0
   fi
   local root
   root="$(_nullg_root)"
   cd "$root"
   export CARGO_TARGET_DIR="${srcdir}/target"
-  cargo build --release --locked -p nullg-bar
+  cargo build --release --locked -p nullg-bar --bins
 }
 
 package() {
-  local root bin
+  local root bin helper_bin
   root="$(_nullg_root)"
   if [[ -n "${NULLG_PREBUILT_DIR:-}" ]]; then
     bin="${NULLG_PREBUILT_DIR}/nullg-bar"
+    helper_bin="${NULLG_PREBUILT_DIR}/nullg-reboot-macos"
   else
     bin="${srcdir}/target/release/nullg-bar"
+    helper_bin="${srcdir}/target/release/nullg-reboot-macos"
   fi
 
   install -Dm0755 "$bin" "$pkgdir/usr/bin/nullg-bar"
+  install -Dm0755 "$helper_bin" "$pkgdir/usr/lib/nullg/nullg-reboot-macos"
   install -Dm0644 "$root/overlay/usr/lib/systemd/user/nullg-bar.service" \
     "$pkgdir/usr/lib/systemd/user/nullg-bar.service"
   install -Dm0644 "$root/overlay/usr/share/nullg/bar.toml" \
     "$pkgdir/usr/share/nullg/bar.toml"
+  install -Dm0644 "$root/overlay/usr/share/polkit-1/actions/org.nullg.reboot-macos.policy" \
+    "$pkgdir/usr/share/polkit-1/actions/org.nullg.reboot-macos.policy"
+  install -Dm0644 "$root/overlay/usr/share/polkit-1/rules.d/40-nullg-reboot-macos.rules" \
+    "$pkgdir/usr/share/polkit-1/rules.d/40-nullg-reboot-macos.rules"
   install -Dm0644 "$root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

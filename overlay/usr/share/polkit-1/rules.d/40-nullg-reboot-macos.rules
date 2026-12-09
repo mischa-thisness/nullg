@@ -1,0 +1,13 @@
+// NullG v3.2 — Local active wheel-seat authorization for one-click Reboot to macOS.
+// Scoped strictly to /usr/lib/nullg/nullg-reboot-macos (org.nullg.reboot-macos).
+// Denied for inactive sessions, remote/SSH sessions, non-wheel accounts, and
+// NoNewPrivs=1 confined subshells (nullg-confinement).
+
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.nullg.reboot-macos" &&
+        subject.active &&
+        subject.local &&
+        subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
+});

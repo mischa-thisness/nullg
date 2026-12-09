@@ -45,6 +45,14 @@ pub struct BarLayout {
     pub widgets: Vec<PlacedWidget>,
 }
 
+/// Reboot target qualifier for `ShellAction::RebootSystem` menu rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RebootTarget {
+    #[default]
+    Default,
+    MacOs,
+}
+
 /// Single interactive row in the `∅` dropdown Action Menu popup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuEntry {
@@ -53,6 +61,7 @@ pub struct MenuEntry {
     pub divider_before: bool,
     pub destructive: bool,
     pub action: ActionRequest,
+    pub reboot_target: RebootTarget,
     pub rect: WidgetRect,
 }
 
@@ -459,13 +468,14 @@ pub fn compute_menu_popup_layout() -> MenuPopupLayout {
     let row_h = 30u32;
     let mut y = 8u32;
 
-    let specs: [(&str, &str, bool, bool, ActionRequest); 8] = [
+    let specs: [(&str, &str, bool, bool, ActionRequest, RebootTarget); 9] = [
         (
             "Antigravity",
             "Mod+A",
             false,
             false,
             make_action(ShellAction::LaunchApp, AllowedApp::Antigravity, 0, 0),
+            RebootTarget::Default,
         ),
         (
             "Chromium",
@@ -473,6 +483,7 @@ pub fn compute_menu_popup_layout() -> MenuPopupLayout {
             false,
             false,
             make_action(ShellAction::LaunchApp, AllowedApp::Chromium, 0, 0),
+            RebootTarget::Default,
         ),
         (
             "Terminal",
@@ -480,6 +491,7 @@ pub fn compute_menu_popup_layout() -> MenuPopupLayout {
             false,
             false,
             make_action(ShellAction::LaunchApp, AllowedApp::Terminal, 0, 0),
+            RebootTarget::Default,
         ),
         (
             "Lock Screen",
@@ -487,6 +499,7 @@ pub fn compute_menu_popup_layout() -> MenuPopupLayout {
             true,
             false,
             make_action(ShellAction::LockSession, AllowedApp::Antigravity, 0, 0),
+            RebootTarget::Default,
         ),
         (
             "Sleep",
@@ -494,6 +507,7 @@ pub fn compute_menu_popup_layout() -> MenuPopupLayout {
             false,
             false,
             make_action(ShellAction::SuspendSession, AllowedApp::Antigravity, 0, 0),
+            RebootTarget::Default,
         ),
         (
             "Reboot",
@@ -501,6 +515,15 @@ pub fn compute_menu_popup_layout() -> MenuPopupLayout {
             false,
             false,
             make_action(ShellAction::RebootSystem, AllowedApp::Antigravity, 0, 0),
+            RebootTarget::Default,
+        ),
+        (
+            "Reboot to macOS",
+            "",
+            false,
+            false,
+            make_action(ShellAction::RebootSystem, AllowedApp::Antigravity, 0, 0),
+            RebootTarget::MacOs,
         ),
         (
             "Power Off",
@@ -508,6 +531,7 @@ pub fn compute_menu_popup_layout() -> MenuPopupLayout {
             false,
             true,
             make_action(ShellAction::PowerOffSystem, AllowedApp::Antigravity, 0, 0),
+            RebootTarget::Default,
         ),
         (
             "Reload Bar Config",
@@ -515,11 +539,12 @@ pub fn compute_menu_popup_layout() -> MenuPopupLayout {
             true,
             false,
             make_action(ShellAction::ReloadConfig, AllowedApp::Antigravity, 0, 0),
+            RebootTarget::Default,
         ),
     ];
 
     let mut entries = Vec::with_capacity(specs.len());
-    for (label, shortcut, divider_before, destructive, action) in specs {
+    for (label, shortcut, divider_before, destructive, action, reboot_target) in specs {
         if divider_before {
             y += 9;
         }
@@ -535,6 +560,7 @@ pub fn compute_menu_popup_layout() -> MenuPopupLayout {
             divider_before,
             destructive,
             action,
+            reboot_target,
             rect,
         });
         y += row_h + 2;
