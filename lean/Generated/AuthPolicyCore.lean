@@ -50,8 +50,14 @@ namespace auth_policy_core
     Visibility: public -/
 @[global_simps, irreducible] def CRYPTKEY_TTL_MAX_SECS : Std.U32 := 120#u32
 
+/-- [auth_policy_core::SLEEP_LOCK_TIMEOUT_MAX_SECS]
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 39:0-39:48
+    Visibility: public -/
+@[global_simps, irreducible]
+def SLEEP_LOCK_TIMEOUT_MAX_SECS : Std.U32 := 15#u32
+
 /-- [auth_policy_core::PamSessionHook]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 40:0-45:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 44:0-49:1
     Visibility: public -/
 @[discriminant isize]
 inductive PamSessionHook where
@@ -61,28 +67,28 @@ inductive PamSessionHook where
 | Other : PamSessionHook
 
 /-- [auth_policy_core::{impl core::clone::Clone for auth_policy_core::PamSessionHook}::clone]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 38:9-38:14
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 42:9-42:14
     Visibility: public -/
 def PamSessionHook.Insts.CoreCloneClone.clone
   (self : PamSessionHook) : Result PamSessionHook := do
   ok self
 
 /-- Trait implementation: [auth_policy_core::{impl core::clone::Clone for auth_policy_core::PamSessionHook}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 38:9-38:14 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 42:9-42:14 -/
 @[reducible]
 def PamSessionHook.Insts.CoreCloneClone : core.clone.Clone PamSessionHook := {
   clone := PamSessionHook.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [auth_policy_core::{impl core::marker::Copy for auth_policy_core::PamSessionHook}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 38:16-38:20 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 42:16-42:20 -/
 @[reducible]
 def PamSessionHook.Insts.CoreMarkerCopy : core.marker.Copy PamSessionHook := {
   cloneInst := PamSessionHook.Insts.CoreCloneClone
 }
 
 /-- [auth_policy_core::CryptkeyAction]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 50:0-53:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 54:0-57:1
     Visibility: public -/
 @[discriminant isize]
 inductive CryptkeyAction where
@@ -90,28 +96,28 @@ inductive CryptkeyAction where
 | Revoke : CryptkeyAction
 
 /-- [auth_policy_core::{impl core::clone::Clone for auth_policy_core::CryptkeyAction}::clone]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 48:9-48:14
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 52:9-52:14
     Visibility: public -/
 def CryptkeyAction.Insts.CoreCloneClone.clone
   (self : CryptkeyAction) : Result CryptkeyAction := do
   ok self
 
 /-- Trait implementation: [auth_policy_core::{impl core::clone::Clone for auth_policy_core::CryptkeyAction}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 48:9-48:14 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 52:9-52:14 -/
 @[reducible]
 def CryptkeyAction.Insts.CoreCloneClone : core.clone.Clone CryptkeyAction := {
   clone := CryptkeyAction.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [auth_policy_core::{impl core::marker::Copy for auth_policy_core::CryptkeyAction}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 48:16-48:20 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 52:16-52:20 -/
 @[reducible]
 def CryptkeyAction.Insts.CoreMarkerCopy : core.marker.Copy CryptkeyAction := {
   cloneInst := CryptkeyAction.Insts.CoreCloneClone
 }
 
 /-- [auth_policy_core::PasswdCandidate]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 58:0-63:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 62:0-67:1
     Visibility: public -/
 structure PasswdCandidate where
   uid : Std.U32
@@ -120,14 +126,14 @@ structure PasswdCandidate where
   is_greeter : Bool
 
 /-- [auth_policy_core::{impl core::clone::Clone for auth_policy_core::PasswdCandidate}::clone]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 56:9-56:14
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 60:9-60:14
     Visibility: public -/
 def PasswdCandidate.Insts.CoreCloneClone.clone
   (self : PasswdCandidate) : Result PasswdCandidate := do
   ok self
 
 /-- Trait implementation: [auth_policy_core::{impl core::clone::Clone for auth_policy_core::PasswdCandidate}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 56:9-56:14 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 60:9-60:14 -/
 @[reducible]
 def PasswdCandidate.Insts.CoreCloneClone : core.clone.Clone PasswdCandidate
   := {
@@ -135,7 +141,7 @@ def PasswdCandidate.Insts.CoreCloneClone : core.clone.Clone PasswdCandidate
 }
 
 /-- Trait implementation: [auth_policy_core::{impl core::marker::Copy for auth_policy_core::PasswdCandidate}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 56:16-56:20 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 60:16-60:20 -/
 @[reducible]
 def PasswdCandidate.Insts.CoreMarkerCopy : core.marker.Copy PasswdCandidate
   := {
@@ -143,7 +149,7 @@ def PasswdCandidate.Insts.CoreMarkerCopy : core.marker.Copy PasswdCandidate
 }
 
 /-- [auth_policy_core::SingleUserKind]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 68:0-72:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 72:0-76:1
     Visibility: public -/
 @[discriminant isize]
 inductive SingleUserKind where
@@ -152,28 +158,28 @@ inductive SingleUserKind where
 | Ambiguous : SingleUserKind
 
 /-- [auth_policy_core::{impl core::clone::Clone for auth_policy_core::SingleUserKind}::clone]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 66:9-66:14
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 70:9-70:14
     Visibility: public -/
 def SingleUserKind.Insts.CoreCloneClone.clone
   (self : SingleUserKind) : Result SingleUserKind := do
   ok self
 
 /-- Trait implementation: [auth_policy_core::{impl core::clone::Clone for auth_policy_core::SingleUserKind}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 66:9-66:14 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 70:9-70:14 -/
 @[reducible]
 def SingleUserKind.Insts.CoreCloneClone : core.clone.Clone SingleUserKind := {
   clone := SingleUserKind.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [auth_policy_core::{impl core::marker::Copy for auth_policy_core::SingleUserKind}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 66:16-66:20 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 70:16-70:20 -/
 @[reducible]
 def SingleUserKind.Insts.CoreMarkerCopy : core.marker.Copy SingleUserKind := {
   cloneInst := SingleUserKind.Insts.CoreCloneClone
 }
 
 /-- [auth_policy_core::SingleUserFold]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 77:0-81:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 81:0-85:1
     Visibility: public -/
 structure SingleUserFold where
   kind : SingleUserKind
@@ -181,28 +187,28 @@ structure SingleUserFold where
   eligible_count : Std.U32
 
 /-- [auth_policy_core::{impl core::clone::Clone for auth_policy_core::SingleUserFold}::clone]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 75:9-75:14
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 79:9-79:14
     Visibility: public -/
 def SingleUserFold.Insts.CoreCloneClone.clone
   (self : SingleUserFold) : Result SingleUserFold := do
   ok self
 
 /-- Trait implementation: [auth_policy_core::{impl core::clone::Clone for auth_policy_core::SingleUserFold}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 75:9-75:14 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 79:9-79:14 -/
 @[reducible]
 def SingleUserFold.Insts.CoreCloneClone : core.clone.Clone SingleUserFold := {
   clone := SingleUserFold.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [auth_policy_core::{impl core::marker::Copy for auth_policy_core::SingleUserFold}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 75:16-75:20 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 79:16-79:20 -/
 @[reducible]
 def SingleUserFold.Insts.CoreMarkerCopy : core.marker.Copy SingleUserFold := {
   cloneInst := SingleUserFold.Insts.CoreCloneClone
 }
 
 /-- [auth_policy_core::LockPhase]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 86:0-93:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 90:0-97:1
     Visibility: public -/
 @[discriminant isize]
 inductive LockPhase where
@@ -214,28 +220,28 @@ inductive LockPhase where
 | FailedClosed : LockPhase
 
 /-- [auth_policy_core::{impl core::clone::Clone for auth_policy_core::LockPhase}::clone]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 84:9-84:14
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 88:9-88:14
     Visibility: public -/
 def LockPhase.Insts.CoreCloneClone.clone
   (self : LockPhase) : Result LockPhase := do
   ok self
 
 /-- Trait implementation: [auth_policy_core::{impl core::clone::Clone for auth_policy_core::LockPhase}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 84:9-84:14 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 88:9-88:14 -/
 @[reducible]
 def LockPhase.Insts.CoreCloneClone : core.clone.Clone LockPhase := {
   clone := LockPhase.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [auth_policy_core::{impl core::marker::Copy for auth_policy_core::LockPhase}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 84:16-84:20 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 88:16-88:20 -/
 @[reducible]
 def LockPhase.Insts.CoreMarkerCopy : core.marker.Copy LockPhase := {
   cloneInst := LockPhase.Insts.CoreCloneClone
 }
 
 /-- [auth_policy_core::LockSignal]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 98:0-111:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 102:0-115:1
     Visibility: public -/
 @[discriminant isize]
 inductive LockSignal where
@@ -253,28 +259,28 @@ inductive LockSignal where
 | UnlockDestroyFailed : LockSignal
 
 /-- [auth_policy_core::{impl core::clone::Clone for auth_policy_core::LockSignal}::clone]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 96:9-96:14
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 100:9-100:14
     Visibility: public -/
 def LockSignal.Insts.CoreCloneClone.clone
   (self : LockSignal) : Result LockSignal := do
   ok self
 
 /-- Trait implementation: [auth_policy_core::{impl core::clone::Clone for auth_policy_core::LockSignal}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 96:9-96:14 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 100:9-100:14 -/
 @[reducible]
 def LockSignal.Insts.CoreCloneClone : core.clone.Clone LockSignal := {
   clone := LockSignal.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [auth_policy_core::{impl core::marker::Copy for auth_policy_core::LockSignal}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 96:16-96:20 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 100:16-100:20 -/
 @[reducible]
 def LockSignal.Insts.CoreMarkerCopy : core.marker.Copy LockSignal := {
   cloneInst := LockSignal.Insts.CoreCloneClone
 }
 
 /-- [auth_policy_core::LockTransition]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 116:0-122:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 120:0-126:1
     Visibility: public -/
 structure LockTransition where
   next_phase : LockPhase
@@ -284,28 +290,28 @@ structure LockTransition where
   fail_closed : Bool
 
 /-- [auth_policy_core::{impl core::clone::Clone for auth_policy_core::LockTransition}::clone]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 114:9-114:14
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 118:9-118:14
     Visibility: public -/
 def LockTransition.Insts.CoreCloneClone.clone
   (self : LockTransition) : Result LockTransition := do
   ok self
 
 /-- Trait implementation: [auth_policy_core::{impl core::clone::Clone for auth_policy_core::LockTransition}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 114:9-114:14 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 118:9-118:14 -/
 @[reducible]
 def LockTransition.Insts.CoreCloneClone : core.clone.Clone LockTransition := {
   clone := LockTransition.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [auth_policy_core::{impl core::marker::Copy for auth_policy_core::LockTransition}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 114:16-114:20 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 118:16-118:20 -/
 @[reducible]
 def LockTransition.Insts.CoreMarkerCopy : core.marker.Copy LockTransition := {
   cloneInst := LockTransition.Insts.CoreCloneClone
 }
 
 /-- [auth_policy_core::InitrdCmdToken]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 127:0-132:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 131:0-136:1
     Visibility: public -/
 @[discriminant isize]
 inductive InitrdCmdToken where
@@ -315,28 +321,28 @@ inductive InitrdCmdToken where
 | Other : InitrdCmdToken
 
 /-- [auth_policy_core::{impl core::clone::Clone for auth_policy_core::InitrdCmdToken}::clone]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 125:9-125:14
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 129:9-129:14
     Visibility: public -/
 def InitrdCmdToken.Insts.CoreCloneClone.clone
   (self : InitrdCmdToken) : Result InitrdCmdToken := do
   ok self
 
 /-- Trait implementation: [auth_policy_core::{impl core::clone::Clone for auth_policy_core::InitrdCmdToken}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 125:9-125:14 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 129:9-129:14 -/
 @[reducible]
 def InitrdCmdToken.Insts.CoreCloneClone : core.clone.Clone InitrdCmdToken := {
   clone := InitrdCmdToken.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [auth_policy_core::{impl core::marker::Copy for auth_policy_core::InitrdCmdToken}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 125:16-125:20 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 129:16-129:20 -/
 @[reducible]
 def InitrdCmdToken.Insts.CoreMarkerCopy : core.marker.Copy InitrdCmdToken := {
   cloneInst := InitrdCmdToken.Insts.CoreCloneClone
 }
 
 /-- [auth_policy_core::InitrdAction]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 137:0-142:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 141:0-146:1
     Visibility: public -/
 @[discriminant isize]
 inductive InitrdAction where
@@ -346,28 +352,28 @@ inductive InitrdAction where
 | Reject : InitrdAction
 
 /-- [auth_policy_core::{impl core::clone::Clone for auth_policy_core::InitrdAction}::clone]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 135:9-135:14
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 139:9-139:14
     Visibility: public -/
 def InitrdAction.Insts.CoreCloneClone.clone
   (self : InitrdAction) : Result InitrdAction := do
   ok self
 
 /-- Trait implementation: [auth_policy_core::{impl core::clone::Clone for auth_policy_core::InitrdAction}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 135:9-135:14 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 139:9-139:14 -/
 @[reducible]
 def InitrdAction.Insts.CoreCloneClone : core.clone.Clone InitrdAction := {
   clone := InitrdAction.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [auth_policy_core::{impl core::marker::Copy for auth_policy_core::InitrdAction}]
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 135:16-135:20 -/
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 139:16-139:20 -/
 @[reducible]
 def InitrdAction.Insts.CoreMarkerCopy : core.marker.Copy InitrdAction := {
   cloneInst := InitrdAction.Insts.CoreCloneClone
 }
 
 /-- [auth_policy_core::is_human_uid]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 145:0-147:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 149:0-151:1
     Visibility: public -/
 def is_human_uid (uid : Std.U32) : Result Bool := do
   if uid >= HUMAN_UID_MIN
@@ -375,7 +381,7 @@ def is_human_uid (uid : Std.U32) : Result Bool := do
   else ok false
 
 /-- [auth_policy_core::decide_cryptkey_action]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 160:0-178:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 164:0-182:1
     Visibility: public -/
 def decide_cryptkey_action
   (hook : PamSessionHook) (uid : Std.U32) (is_greeter : Bool)
@@ -399,7 +405,7 @@ def decide_cryptkey_action
   | PamSessionHook.Other => ok CryptkeyAction.Keep
 
 /-- [auth_policy_core::single_user_fold_init]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 181:0-187:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 185:0-191:1
     Visibility: public -/
 def single_user_fold_init : Result SingleUserFold := do
   ok
@@ -410,7 +416,7 @@ def single_user_fold_init : Result SingleUserFold := do
     }
 
 /-- [auth_policy_core::is_eligible_human_candidate]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 191:0-193:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 195:0-197:1
     Visibility: public -/
 def is_eligible_human_candidate (cand : PasswdCandidate) : Result Bool := do
   let b ← is_human_uid cand.uid
@@ -424,7 +430,7 @@ def is_eligible_human_candidate (cand : PasswdCandidate) : Result Bool := do
   else ok false
 
 /-- [auth_policy_core::step_single_user_fold]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 202:0-227:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 206:0-231:1
     Visibility: public -/
 def step_single_user_fold
   (state : SingleUserFold) (candidate_index : Std.U32) (cand : PasswdCandidate)
@@ -463,7 +469,7 @@ def step_single_user_fold
   else ok state
 
 /-- [auth_policy_core::selected_unique_index]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 231:0-236:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 235:0-240:1
     Visibility: public -/
 def selected_unique_index
   (state : SingleUserFold) : Result (Option Std.U32) := do
@@ -473,7 +479,7 @@ def selected_unique_index
   | SingleUserKind.Ambiguous => ok none
 
 /-- [auth_policy_core::fail_closed_transition]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 240:0-248:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 244:0-252:1
     Visibility: public -/
 def fail_closed_transition : Result LockTransition := do
   ok
@@ -486,7 +492,7 @@ def fail_closed_transition : Result LockTransition := do
     }
 
 /-- [auth_policy_core::evaluate_lock_transition]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 265:0-433:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 269:0-437:1
     Visibility: public -/
 def evaluate_lock_transition
   (phase : LockPhase) (signal : LockSignal) (vt_locked : Bool)
@@ -864,7 +870,7 @@ def evaluate_lock_transition
   | LockPhase.FailedClosed => fail_closed_transition
 
 /-- [auth_policy_core::is_oom_score_valid]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 437:0-439:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 441:0-443:1
     Visibility: public -/
 def is_oom_score_valid (score : Std.I32) : Result Bool := do
   if score >= OOM_SCORE_MIN
@@ -872,7 +878,7 @@ def is_oom_score_valid (score : Std.I32) : Result Bool := do
   else ok false
 
 /-- [auth_policy_core::is_oom_protected]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 443:0-445:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 447:0-449:1
     Visibility: public -/
 def is_oom_protected (score : Std.I32) : Result Bool := do
   if score >= OOM_SCORE_MIN
@@ -880,15 +886,293 @@ def is_oom_protected (score : Std.I32) : Result Bool := do
   else ok false
 
 /-- [auth_policy_core::is_cryptkey_ttl_valid]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 449:0-451:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 453:0-455:1
     Visibility: public -/
 def is_cryptkey_ttl_valid (ttl_secs : Std.U32) : Result Bool := do
   if ttl_secs > 0#u32
   then ok (ttl_secs <= CRYPTKEY_TTL_MAX_SECS)
   else ok false
 
+/-- [auth_policy_core::is_sleep_lock_timeout_valid]:
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 459:0-461:1
+    Visibility: public -/
+def is_sleep_lock_timeout_valid (timeout_secs : Std.U32) : Result Bool := do
+  if timeout_secs > 0#u32
+  then ok (timeout_secs <= SLEEP_LOCK_TIMEOUT_MAX_SECS)
+  else ok false
+
+/-- [auth_policy_core::SleepGuardPhase]
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 467:0-473:1
+    Visibility: public -/
+@[discriminant isize]
+inductive SleepGuardPhase where
+| Unarmed : SleepGuardPhase
+| Armed : SleepGuardPhase
+| AwaitingLock : SleepGuardPhase
+| Sleeping : SleepGuardPhase
+| FailClosedHold : SleepGuardPhase
+
+/-- [auth_policy_core::{impl core::clone::Clone for auth_policy_core::SleepGuardPhase}::clone]:
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 465:9-465:14
+    Visibility: public -/
+def SleepGuardPhase.Insts.CoreCloneClone.clone
+  (self : SleepGuardPhase) : Result SleepGuardPhase := do
+  ok self
+
+/-- Trait implementation: [auth_policy_core::{impl core::clone::Clone for auth_policy_core::SleepGuardPhase}]
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 465:9-465:14 -/
+@[reducible]
+def SleepGuardPhase.Insts.CoreCloneClone : core.clone.Clone SleepGuardPhase
+  := {
+  clone := SleepGuardPhase.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [auth_policy_core::{impl core::marker::Copy for auth_policy_core::SleepGuardPhase}]
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 465:16-465:20 -/
+@[reducible]
+def SleepGuardPhase.Insts.CoreMarkerCopy : core.marker.Copy SleepGuardPhase
+  := {
+  cloneInst := SleepGuardPhase.Insts.CoreCloneClone
+}
+
+/-- [auth_policy_core::SleepGuardEvent]
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 478:0-486:1
+    Visibility: public -/
+@[discriminant isize]
+inductive SleepGuardEvent where
+| InhibitorAcquired : SleepGuardEvent
+| InhibitorAcquireFailed : SleepGuardEvent
+| PrepareForSleepStart : SleepGuardEvent
+| LockConfirmedReady : SleepGuardEvent
+| LockFailedOrTimeout : SleepGuardEvent
+| PrepareForSleepResume : SleepGuardEvent
+| SessionLockRequest : SleepGuardEvent
+
+/-- [auth_policy_core::{impl core::clone::Clone for auth_policy_core::SleepGuardEvent}::clone]:
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 476:9-476:14
+    Visibility: public -/
+def SleepGuardEvent.Insts.CoreCloneClone.clone
+  (self : SleepGuardEvent) : Result SleepGuardEvent := do
+  ok self
+
+/-- Trait implementation: [auth_policy_core::{impl core::clone::Clone for auth_policy_core::SleepGuardEvent}]
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 476:9-476:14 -/
+@[reducible]
+def SleepGuardEvent.Insts.CoreCloneClone : core.clone.Clone SleepGuardEvent
+  := {
+  clone := SleepGuardEvent.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [auth_policy_core::{impl core::marker::Copy for auth_policy_core::SleepGuardEvent}]
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 476:16-476:20 -/
+@[reducible]
+def SleepGuardEvent.Insts.CoreMarkerCopy : core.marker.Copy SleepGuardEvent
+  := {
+  cloneInst := SleepGuardEvent.Insts.CoreCloneClone
+}
+
+/-- [auth_policy_core::SleepGuardAction]
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 491:0-497:1
+    Visibility: public -/
+structure SleepGuardAction where
+  next_phase : SleepGuardPhase
+  start_lock_service : Bool
+  release_inhibitor_fd : Bool
+  acquire_inhibitor_fd : Bool
+  fail_closed_hold : Bool
+
+/-- [auth_policy_core::{impl core::clone::Clone for auth_policy_core::SleepGuardAction}::clone]:
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 489:9-489:14
+    Visibility: public -/
+def SleepGuardAction.Insts.CoreCloneClone.clone
+  (self : SleepGuardAction) : Result SleepGuardAction := do
+  ok self
+
+/-- Trait implementation: [auth_policy_core::{impl core::clone::Clone for auth_policy_core::SleepGuardAction}]
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 489:9-489:14 -/
+@[reducible]
+def SleepGuardAction.Insts.CoreCloneClone : core.clone.Clone SleepGuardAction
+  := {
+  clone := SleepGuardAction.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [auth_policy_core::{impl core::marker::Copy for auth_policy_core::SleepGuardAction}]
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 489:16-489:20 -/
+@[reducible]
+def SleepGuardAction.Insts.CoreMarkerCopy : core.marker.Copy SleepGuardAction
+  := {
+  cloneInst := SleepGuardAction.Insts.CoreCloneClone
+}
+
+/-- [auth_policy_core::sleep_guard_noop]:
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 499:0-507:1 -/
+def sleep_guard_noop
+  (phase : SleepGuardPhase) (fail_closed_hold : Bool) :
+  Result SleepGuardAction
+  := do
+  ok
+    {
+      next_phase := phase,
+      start_lock_service := false,
+      release_inhibitor_fd := false,
+      acquire_inhibitor_fd := false,
+      fail_closed_hold
+    }
+
+/-- [auth_policy_core::evaluate_sleep_guard]:
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 518:0-640:1
+    Visibility: public -/
+def evaluate_sleep_guard
+  (phase : SleepGuardPhase) (event : SleepGuardEvent)
+  (lock_already_active : Bool) :
+  Result SleepGuardAction
+  := do
+  match event with
+  | SleepGuardEvent.InhibitorAcquired =>
+    match phase with
+    | SleepGuardPhase.Unarmed => sleep_guard_noop SleepGuardPhase.Armed false
+    | SleepGuardPhase.Armed => sleep_guard_noop SleepGuardPhase.Armed false
+    | SleepGuardPhase.AwaitingLock =>
+      sleep_guard_noop SleepGuardPhase.AwaitingLock false
+    | SleepGuardPhase.Sleeping =>
+      sleep_guard_noop SleepGuardPhase.Sleeping false
+    | SleepGuardPhase.FailClosedHold =>
+      sleep_guard_noop SleepGuardPhase.FailClosedHold true
+  | SleepGuardEvent.InhibitorAcquireFailed =>
+    match phase with
+    | SleepGuardPhase.Unarmed =>
+      ok
+        {
+          next_phase := SleepGuardPhase.Unarmed,
+          start_lock_service := false,
+          release_inhibitor_fd := false,
+          acquire_inhibitor_fd := true,
+          fail_closed_hold := false
+        }
+    | SleepGuardPhase.Armed => sleep_guard_noop SleepGuardPhase.Armed false
+    | SleepGuardPhase.AwaitingLock =>
+      sleep_guard_noop SleepGuardPhase.AwaitingLock false
+    | SleepGuardPhase.Sleeping =>
+      sleep_guard_noop SleepGuardPhase.Sleeping false
+    | SleepGuardPhase.FailClosedHold =>
+      sleep_guard_noop SleepGuardPhase.FailClosedHold true
+  | SleepGuardEvent.PrepareForSleepStart =>
+    match phase with
+    | SleepGuardPhase.Unarmed =>
+      if lock_already_active
+      then sleep_guard_noop SleepGuardPhase.Sleeping false
+      else
+        ok
+          {
+            next_phase := SleepGuardPhase.AwaitingLock,
+            start_lock_service := true,
+            release_inhibitor_fd := false,
+            acquire_inhibitor_fd := false,
+            fail_closed_hold := false
+          }
+    | SleepGuardPhase.Armed =>
+      if lock_already_active
+      then
+        ok
+          {
+            next_phase := SleepGuardPhase.Sleeping,
+            start_lock_service := false,
+            release_inhibitor_fd := true,
+            acquire_inhibitor_fd := false,
+            fail_closed_hold := false
+          }
+      else
+        ok
+          {
+            next_phase := SleepGuardPhase.AwaitingLock,
+            start_lock_service := true,
+            release_inhibitor_fd := false,
+            acquire_inhibitor_fd := false,
+            fail_closed_hold := false
+          }
+    | SleepGuardPhase.AwaitingLock =>
+      sleep_guard_noop SleepGuardPhase.AwaitingLock false
+    | SleepGuardPhase.Sleeping =>
+      sleep_guard_noop SleepGuardPhase.Sleeping false
+    | SleepGuardPhase.FailClosedHold =>
+      sleep_guard_noop SleepGuardPhase.FailClosedHold true
+  | SleepGuardEvent.LockConfirmedReady =>
+    match phase with
+    | SleepGuardPhase.Unarmed =>
+      ok
+        {
+          next_phase := SleepGuardPhase.Unarmed,
+          start_lock_service := false,
+          release_inhibitor_fd := false,
+          acquire_inhibitor_fd := true,
+          fail_closed_hold := false
+        }
+    | SleepGuardPhase.Armed => sleep_guard_noop SleepGuardPhase.Armed false
+    | SleepGuardPhase.AwaitingLock =>
+      if lock_already_active
+      then
+        ok
+          {
+            next_phase := SleepGuardPhase.Sleeping,
+            start_lock_service := false,
+            release_inhibitor_fd := true,
+            acquire_inhibitor_fd := false,
+            fail_closed_hold := false
+          }
+      else sleep_guard_noop SleepGuardPhase.FailClosedHold true
+    | SleepGuardPhase.Sleeping =>
+      sleep_guard_noop SleepGuardPhase.Sleeping false
+    | SleepGuardPhase.FailClosedHold =>
+      if lock_already_active
+      then
+        ok
+          {
+            next_phase := SleepGuardPhase.Sleeping,
+            start_lock_service := false,
+            release_inhibitor_fd := true,
+            acquire_inhibitor_fd := false,
+            fail_closed_hold := false
+          }
+      else sleep_guard_noop SleepGuardPhase.FailClosedHold true
+  | SleepGuardEvent.LockFailedOrTimeout =>
+    match phase with
+    | SleepGuardPhase.Unarmed =>
+      ok
+        {
+          next_phase := SleepGuardPhase.Unarmed,
+          start_lock_service := false,
+          release_inhibitor_fd := false,
+          acquire_inhibitor_fd := true,
+          fail_closed_hold := false
+        }
+    | SleepGuardPhase.Armed => sleep_guard_noop SleepGuardPhase.Armed false
+    | SleepGuardPhase.AwaitingLock =>
+      sleep_guard_noop SleepGuardPhase.FailClosedHold true
+    | SleepGuardPhase.Sleeping =>
+      sleep_guard_noop SleepGuardPhase.Sleeping false
+    | SleepGuardPhase.FailClosedHold =>
+      sleep_guard_noop SleepGuardPhase.FailClosedHold true
+  | SleepGuardEvent.PrepareForSleepResume =>
+    ok
+      {
+        next_phase := SleepGuardPhase.Unarmed,
+        start_lock_service := false,
+        release_inhibitor_fd := false,
+        acquire_inhibitor_fd := true,
+        fail_closed_hold := false
+      }
+  | SleepGuardEvent.SessionLockRequest =>
+    ok
+      {
+        next_phase := phase,
+        start_lock_service := (¬ lock_already_active),
+        release_inhibitor_fd := false,
+        acquire_inhibitor_fd := false,
+        fail_closed_hold := false
+      }
+
 /-- [auth_policy_core::decide_initrd_command]:
-    Source: 'crates/auth-policy-core/src/lib.rs', lines 458:0-477:1
+    Source: 'crates/auth-policy-core/src/lib.rs', lines 647:0-666:1
     Visibility: public -/
 def decide_initrd_command
   (argc_valid : Bool) (cmd : InitrdCmdToken) (stdin_is_tty : Bool) :

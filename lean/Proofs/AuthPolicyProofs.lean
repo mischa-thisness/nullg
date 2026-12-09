@@ -36,6 +36,12 @@ over the Charon + Aeneas extracted `#![no_std]` Rust core in
 5. **Restricted Initramfs Unlock Shell (`decide_initrd_command`):**
    - `initrd_rejects_arbitrary_command`, `initrd_rejects_invalid_argc`
    - `initrd_status_always_runs_status`, `initrd_unlock_pipe_vs_tty`
+6. **Fail-Closed `systemd-logind` Sleep/Lid-Close Lock Guard (`evaluate_sleep_guard`):**
+   - `sleep_lock_timeout_valid_iff`, `sleep_lock_timeout_witnesses`
+   - `sleep_guard_never_releases_while_unlocked`, `sleep_guard_release_iff`
+   - `sleep_guard_unlocked_sleep_always_starts_lock`, `sleep_guard_lock_failure_holds_fail_closed`
+   - `sleep_guard_resume_always_rearms`, `sleep_guard_manual_lock_never_releases`
+   - `sleep_guard_full_suspend_resume_trace`
 
 Verified with `lake env leanchecker`, **0 `sorryAx`**, **0 `Lean.ofReduceBool`**,
 and standard axioms only (`⊆ {propext, Classical.choice, Quot.sound}`).
@@ -71,6 +77,9 @@ private theorem oom_max_val : OOM_SCORE_MAX = 1000#i32 := by
 
 private theorem cryptkey_ttl_max_val : CRYPTKEY_TTL_MAX_SECS = 120#u32 := by
   unfold CRYPTKEY_TTL_MAX_SECS; rfl
+
+private theorem sleep_lock_timeout_max_val : SLEEP_LOCK_TIMEOUT_MAX_SECS = 15#u32 := by
+  unfold SLEEP_LOCK_TIMEOUT_MAX_SECS; rfl
 
 theorem is_human_uid_iff (uid : Std.U32) :
     is_human_uid uid = ok true ↔ (1000#u32 ≤ uid ∧ uid < 60000#u32) := by
@@ -601,5 +610,138 @@ theorem initrd_unlock_pipe_vs_tty :
     decide_initrd_command true InitrdCmdToken.Empty false = ok InitrdAction.RunUnlockPipe ∧
     decide_initrd_command true InitrdCmdToken.Empty true = ok InitrdAction.RunUnlockTty := by
   exact ⟨rfl, rfl, rfl, rfl⟩
+
+/-! ## 6. Fail-Closed `systemd-logind` Sleep/Lid-Close Lock Guard Theorems -/
+
+/-- **Theorem 29 (`sleep_lock_timeout_valid_iff`):**
+    The `nullg-login sleep-guard` lock confirmation wait ceiling is accepted
+    IF AND ONLY IF `0 < timeout_secs <= 15`. -/
+theorem sleep_lock_timeout_valid_iff (timeout_secs : Std.U32) :
+    is_sleep_lock_timeout_valid timeout_secs = ok true ↔
+      (0#u32 < timeout_secs ∧ timeout_secs ≤ 15#u32) := by
+  unfold is_sleep_lock_timeout_valid
+  rw [sleep_lock_timeout_max_val]
+  by_cases h1 : timeout_secs > 0#u32
+  · simp [h1]
+  · simp [h1]
+
+theorem sleep_lock_timeout_witnesses :
+    is_sleep_lock_timeout_valid 0#u32 = ok false ∧
+    is_sleep_lock_timeout_valid 1#u32 = ok true ∧
+    is_sleep_lock_timeout_valid 10#u32 = ok true ∧
+    is_sleep_lock_timeout_valid 15#u32 = ok true ∧
+    is_sleep_lock_timeout_valid 16#u32 = ok false := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · unfold is_sleep_lock_timeout_valid; rw [sleep_lock_timeout_max_val]; simp
+  · exact (sleep_lock_timeout_valid_iff 1#u32).mpr ⟨by scalar_tac, by scalar_tac⟩
+  · exact (sleep_lock_timeout_valid_iff 10#u32).mpr ⟨by scalar_tac, by scalar_tac⟩
+  · exact (sleep_lock_timeout_valid_iff 15#u32).mpr ⟨by scalar_tac, by scalar_tac⟩
+  · unfold is_sleep_lock_timeout_valid; rw [sleep_lock_timeout_max_val]
+    have h1 : 16#u32 > 0#u32 := by scalar_tac
+    have h2 : ¬ (16#u32 ≤ 15#u32) := by scalar_tac
+    simp [h1, h2]
+
+/-- **Theorem 30 (`sleep_guard_never_releases_while_unlocked`):**
+    Across ALL phases and ALL events, when `lock_already_active = false`,
+    `evaluate_sleep_guard` NEVER authorizes releasing the `systemd-logind`
+    sleep delay inhibitor FD (`release_inhibitor_fd = false`). -/
+theorem sleep_guard_never_releases_while_unlocked
+    (phase : SleepGuardPhase) (event : SleepGuardEvent)
+    (act : SleepGuardAction)
+    (heval : evaluate_sleep_guard phase event false = ok act) :
+    act.release_inhibitor_fd = false := by
+  cases event <;> cases phase <;>
+    simp [evaluate_sleep_guard, sleep_guard_noop] at heval <;>
+    subst heval <;> rfl
+
+/-- **Theorem 31 (`sleep_guard_release_iff`):**
+    Complete biconditional characterization of inhibitor release:
+    `release_inhibitor_fd = true` IF AND ONLY IF `lock_already_active = true` AND
+    either `(Armed, PrepareForSleepStart)` or `({AwaitingLock, FailClosedHold}, LockConfirmedReady)`. -/
+theorem sleep_guard_release_iff
+    (phase : SleepGuardPhase) (event : SleepGuardEvent)
+    (lock_already_active : Bool) (act : SleepGuardAction)
+    (heval : evaluate_sleep_guard phase event lock_already_active = ok act) :
+    act.release_inhibitor_fd = true ↔
+      (lock_already_active = true ∧
+        ((phase = SleepGuardPhase.Armed ∧ event = SleepGuardEvent.PrepareForSleepStart) ∨
+         ((phase = SleepGuardPhase.AwaitingLock ∨ phase = SleepGuardPhase.FailClosedHold) ∧
+          event = SleepGuardEvent.LockConfirmedReady))) := by
+  cases event <;> cases phase <;> cases lock_already_active <;>
+    simp [evaluate_sleep_guard, sleep_guard_noop] at heval <;>
+    subst heval <;> simp
+
+/-- **Theorem 32 (`sleep_guard_unlocked_sleep_always_starts_lock`):**
+    On `PrepareForSleepStart` while unlocked (`lock_already_active = false`) from
+    either `Armed` or `Unarmed`, the guard ALWAYS starts `nullg-lock.service`,
+    transitions to `AwaitingLock`, and holds the sleep inhibitor (`release_inhibitor_fd = false`). -/
+theorem sleep_guard_unlocked_sleep_always_starts_lock :
+    evaluate_sleep_guard SleepGuardPhase.Armed SleepGuardEvent.PrepareForSleepStart false =
+      ok { next_phase := SleepGuardPhase.AwaitingLock,
+           start_lock_service := true,
+           release_inhibitor_fd := false,
+           acquire_inhibitor_fd := false,
+           fail_closed_hold := false } ∧
+    evaluate_sleep_guard SleepGuardPhase.Unarmed SleepGuardEvent.PrepareForSleepStart false =
+      ok { next_phase := SleepGuardPhase.AwaitingLock,
+           start_lock_service := true,
+           release_inhibitor_fd := false,
+           acquire_inhibitor_fd := false,
+           fail_closed_hold := false } := by
+  exact ⟨rfl, rfl⟩
+
+/-- **Theorem 33 (`sleep_guard_lock_failure_holds_fail_closed`):**
+    If `nullg-lock.service` fails or times out while `AwaitingLock`, the guard ALWAYS
+    enters `FailClosedHold` with `fail_closed_hold = true` and `release_inhibitor_fd = false`. -/
+theorem sleep_guard_lock_failure_holds_fail_closed (lock_already_active : Bool) :
+    evaluate_sleep_guard SleepGuardPhase.AwaitingLock SleepGuardEvent.LockFailedOrTimeout lock_already_active =
+      ok { next_phase := SleepGuardPhase.FailClosedHold,
+           start_lock_service := false,
+           release_inhibitor_fd := false,
+           acquire_inhibitor_fd := false,
+           fail_closed_hold := true } := by
+  rfl
+
+/-- **Theorem 34 (`sleep_guard_resume_always_rearms`):**
+    On `PrepareForSleepResume` from ANY phase (including `Sleeping` and `FailClosedHold`),
+    the guard ALWAYS transitions to `Unarmed` and requests re-acquiring a fresh
+    `systemd-logind` sleep delay inhibitor FD (`acquire_inhibitor_fd = true`). -/
+theorem sleep_guard_resume_always_rearms
+    (phase : SleepGuardPhase) (lock_already_active : Bool) :
+    evaluate_sleep_guard phase SleepGuardEvent.PrepareForSleepResume lock_already_active =
+      ok { next_phase := SleepGuardPhase.Unarmed,
+           start_lock_service := false,
+           release_inhibitor_fd := false,
+           acquire_inhibitor_fd := true,
+           fail_closed_hold := false } := by
+  rfl
+
+/-- **Theorem 35 (`sleep_guard_manual_lock_never_releases`):**
+    A `Session::Lock` request in ANY phase preserves `phase`, NEVER releases the sleep
+    inhibitor FD, and starts `nullg-lock.service` iff `lock_already_active = false`. -/
+theorem sleep_guard_manual_lock_never_releases
+    (phase : SleepGuardPhase) (lock_already_active : Bool) :
+    evaluate_sleep_guard phase SleepGuardEvent.SessionLockRequest lock_already_active =
+      ok { next_phase := phase,
+           start_lock_service := !lock_already_active,
+           release_inhibitor_fd := false,
+           acquire_inhibitor_fd := false,
+           fail_closed_hold := false } := by
+  cases lock_already_active <;> rfl
+
+/-- **Theorem 36 (`sleep_guard_full_suspend_resume_trace` — Positive Control):**
+    Non-vacuity witness: arming -> `PrepareForSleepStart(unlocked)` ->
+    `LockConfirmedReady(locked)` -> `PrepareForSleepResume` -> re-arming cleanly
+    locks before releasing the inhibitor and returns to `Armed`. -/
+theorem sleep_guard_full_suspend_resume_trace :
+    (do
+      let a1 ← evaluate_sleep_guard SleepGuardPhase.Unarmed SleepGuardEvent.InhibitorAcquired false
+      let a2 ← evaluate_sleep_guard a1.next_phase SleepGuardEvent.PrepareForSleepStart false
+      let a3 ← evaluate_sleep_guard a2.next_phase SleepGuardEvent.LockConfirmedReady true
+      let a4 ← evaluate_sleep_guard a3.next_phase SleepGuardEvent.PrepareForSleepResume true
+      let a5 ← evaluate_sleep_guard a4.next_phase SleepGuardEvent.InhibitorAcquired true
+      ok (a2.start_lock_service, a2.release_inhibitor_fd, a3.release_inhibitor_fd, a4.acquire_inhibitor_fd, a5.next_phase)) =
+      ok (true, false, true, true, SleepGuardPhase.Armed) := by
+  simp [evaluate_sleep_guard, sleep_guard_noop]
 
 end Proofs.AuthPolicyProofs

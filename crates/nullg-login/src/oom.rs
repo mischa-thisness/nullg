@@ -21,6 +21,10 @@ pub const TEMPLATE_GREETD_SYSTEMD_DROPIN: &str =
 /// Embedded systemd service template for fail-closed `nullg-login lock`.
 pub const TEMPLATE_LOCK_SERVICE: &str = include_str!("../templates/nullg-lock.service");
 
+/// Embedded systemd user service template for `nullg-login sleep-guard`.
+pub const TEMPLATE_SLEEP_GUARD_SERVICE: &str =
+    include_str!("../templates/nullg-sleep-guard.service");
+
 /// Error returned when OOM protection checks fail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OomError {
@@ -157,11 +161,24 @@ pub fn validate_embedded_templates() -> Result<(), String> {
     if !TEMPLATE_GREETD_CONFIG.contains("nullg-login greeter") {
         return Err("greetd config missing nullg-login greeter invocation".to_owned());
     }
+    if !TEMPLATE_SLEEP_GUARD_SERVICE.contains("OOMScoreAdjust=-900") {
+        return Err("nullg-sleep-guard.service missing OOMScoreAdjust=-900".to_owned());
+    }
+    if !TEMPLATE_SLEEP_GUARD_SERVICE.contains("ManagedOOMPreference=omit") {
+        return Err("nullg-sleep-guard.service missing ManagedOOMPreference=omit".to_owned());
+    }
+    if !TEMPLATE_SLEEP_GUARD_SERVICE.contains("/usr/bin/nullg-login sleep-guard") {
+        return Err("nullg-sleep-guard.service missing /usr/bin/nullg-login sleep-guard".to_owned());
+    }
+    if !TEMPLATE_SLEEP_GUARD_SERVICE.contains("WantedBy=graphical-session.target") {
+        return Err("nullg-sleep-guard.service missing WantedBy=graphical-session.target".to_owned());
+    }
     for (name, body) in [
         ("greetd-config.toml", TEMPLATE_GREETD_CONFIG),
         ("pam.d-greetd", TEMPLATE_PAM_GREETD),
         ("greetd.service.d-10-nullg.conf", TEMPLATE_GREETD_SYSTEMD_DROPIN),
         ("nullg-lock.service", TEMPLATE_LOCK_SERVICE),
+        ("nullg-sleep-guard.service", TEMPLATE_SLEEP_GUARD_SERVICE),
     ] {
         if body.contains("aurora-xart") || body.contains("pam_fprintd") {
             return Err(format!("template {name} violates password-only v0 policy"));

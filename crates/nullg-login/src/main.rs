@@ -6,7 +6,7 @@
 use nullg_login::oom::{
     check_oom_score_adj, parse_oom_score_adj, validate_embedded_templates,
     verify_current_process_oom_protection, TEMPLATE_GREETD_CONFIG, TEMPLATE_GREETD_SYSTEMD_DROPIN,
-    TEMPLATE_LOCK_SERVICE, TEMPLATE_PAM_GREETD,
+    TEMPLATE_LOCK_SERVICE, TEMPLATE_PAM_GREETD, TEMPLATE_SLEEP_GUARD_SERVICE,
 };
 use std::process::ExitCode;
 
@@ -15,6 +15,7 @@ fn print_usage() {
         "Usage:\n  \
          nullg-login greeter [--cmd <session_cmd>] [--sock <greetd_sock>] [--user <username>] [--auto-single-user]\n  \
          nullg-login lock [--user <username>] [--require-oom-protect] [--allow-unprotected-oom] [--require-vt-lock] [--no-vt-lock]\n  \
+         nullg-login sleep-guard [--timeout-secs <1..=15>] [--dbus-sock <path>] [--require-oom-protect] [--allow-unprotected-oom]\n  \
          nullg-login clear-cryptkey [--strict]\n  \
          nullg-login check-oom [--score <int>]\n  \
          nullg-login dump-templates"
@@ -72,6 +73,7 @@ fn cmd_dump_templates() -> ExitCode {
     println!("=== /etc/pam.d/greetd ===\n{TEMPLATE_PAM_GREETD}");
     println!("=== /etc/systemd/system/greetd.service.d/10-nullg.conf ===\n{TEMPLATE_GREETD_SYSTEMD_DROPIN}");
     println!("=== /etc/systemd/user/nullg-lock.service ===\n{TEMPLATE_LOCK_SERVICE}");
+    println!("=== /etc/systemd/user/nullg-sleep-guard.service ===\n{TEMPLATE_SLEEP_GUARD_SERVICE}");
     ExitCode::SUCCESS
 }
 
@@ -338,6 +340,96 @@ fn cmd_clear_cryptkey(_args: &[String]) -> ExitCode {
     ExitCode::from(1)
 }
 
+#[cfg(target_os = "linux")]
+fn cmd_sleep_guard(args: &[String]) -> ExitCode {
+    use nullg_login::linux_sys::LinuxDbusSleepGuardBackend;
+    use nullg_login::sleep_guard::{SleepGuardController, DEFAULT_SLEEP_LOCK_TIMEOUT_SECS};
+
+    let mut timeout_secs = DEFAULT_SLEEP_LOCK_TIMEOUT_SECS;
+    let mut dbus_sock = "/run/dbus/system_bus_socket".to_owned();
+    let mut require_oom = true;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--timeout-secs" => {
+                if i + 1 >= args.len() {
+                    eprintln!("nullg-login sleep-guard: --timeout-secs requires an integer");
+                    return ExitCode::from(2);
+                }
+                match args[i + 1].parse::<u32>() {
+                    Ok(v) => timeout_secs = v,
+                    Err(_) => {
+                        eprintln!("nullg-login sleep-guard: invalid --timeout-secs value");
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
+            "--dbus-sock" => {
+                if i + 1 >= args.len() {
+                    eprintln!("nullg-login sleep-guard: --dbus-sock requires a socket path");
+                    return ExitCode::from(2);
+                }
+                dbus_sock = args[i + 1].clone();
+                i += 2;
+            }
+            "--require-oom-protect" => {
+                require_oom = true;
+                i += 1;
+            }
+            "--allow-unprotected-oom" => {
+                require_oom = false;
+                i += 1;
+            }
+            "-h" | "--help" => {
+                print_usage();
+                return ExitCode::SUCCESS;
+            }
+            other => {
+                eprintln!("nullg-login sleep-guard: unknown option: {other}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    if require_oom {
+        if let Err(err) = verify_current_process_oom_protection() {
+            eprintln!("nullg-login sleep-guard: refusing unprotected start: {err}");
+            return ExitCode::from(1);
+        }
+    }
+
+    let backend = match LinuxDbusSleepGuardBackend::connect(&dbus_sock) {
+        Ok(b) => b,
+        Err(err) => {
+            eprintln!("nullg-login sleep-guard: {err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let mut ctrl = match SleepGuardController::new(backend, timeout_secs) {
+        Ok(c) => c,
+        Err(err) => {
+            eprintln!("nullg-login sleep-guard: {err}");
+            return ExitCode::from(2);
+        }
+    };
+
+    match ctrl.run_forever() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("nullg-login sleep-guard: {err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn cmd_sleep_guard(_args: &[String]) -> ExitCode {
+    eprintln!("nullg-login: systemd-logind sleep-guard requires Linux");
+    ExitCode::from(1)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(subcmd) = args.first() else {
@@ -348,6 +440,7 @@ fn main() -> ExitCode {
     match subcmd.as_str() {
         "greeter" => cmd_greeter(rest),
         "lock" => cmd_lock(rest),
+        "sleep-guard" => cmd_sleep_guard(rest),
         "clear-cryptkey" => cmd_clear_cryptkey(rest),
         "check-oom" => cmd_check_oom(rest),
         "dump-templates" => cmd_dump_templates(),

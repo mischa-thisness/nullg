@@ -34,6 +34,10 @@ pub const OOM_SCORE_MAX: i32 = 1000;
 /// `user:cryptsetup` token cached during initrd unlock.
 pub const CRYPTKEY_TTL_MAX_SECS: u32 = 120;
 
+/// Maximum permitted `nullg-login sleep-guard` wait timeout (seconds) for
+/// `nullg-lock.service` (`ext_session_lock_v1` `READY=1`) before holding fail-closed.
+pub const SLEEP_LOCK_TIMEOUT_MAX_SECS: u32 = 15;
+
 /// PAM lifecycle hook type (`PAM_TYPE` passed to `pam_exec.so`).
 #[derive(Clone, Copy)]
 #[cfg_attr(not(feature = "aeneas"), derive(Debug, PartialEq, Eq))]
@@ -450,6 +454,191 @@ pub fn is_cryptkey_ttl_valid(ttl_secs: u32) -> bool {
     ttl_secs > 0 && ttl_secs <= CRYPTKEY_TTL_MAX_SECS
 }
 
+/// Returns `true` iff a sleep-guard lock wait timeout is strictly bounded within
+/// `(0, 15]` seconds.
+pub fn is_sleep_lock_timeout_valid(timeout_secs: u32) -> bool {
+    timeout_secs > 0 && timeout_secs <= SLEEP_LOCK_TIMEOUT_MAX_SECS
+}
+
+/// Lifecycle phase of the `systemd-logind` sleep delay-inhibitor guard
+/// (`nullg-login sleep-guard`).
+#[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "aeneas"), derive(Debug, PartialEq, Eq))]
+pub enum SleepGuardPhase {
+    Unarmed = 0,
+    Armed = 1,
+    AwaitingLock = 2,
+    Sleeping = 3,
+    FailClosedHold = 4,
+}
+
+/// Discrete event evaluated by `evaluate_sleep_guard`.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "aeneas"), derive(Debug, PartialEq, Eq))]
+pub enum SleepGuardEvent {
+    InhibitorAcquired = 0,
+    InhibitorAcquireFailed = 1,
+    PrepareForSleepStart = 2,
+    LockConfirmedReady = 3,
+    LockFailedOrTimeout = 4,
+    PrepareForSleepResume = 5,
+    SessionLockRequest = 6,
+}
+
+/// Deterministic action emitted by `evaluate_sleep_guard`.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "aeneas"), derive(Debug, PartialEq, Eq))]
+pub struct SleepGuardAction {
+    pub next_phase: SleepGuardPhase,
+    pub start_lock_service: bool,
+    pub release_inhibitor_fd: bool,
+    pub acquire_inhibitor_fd: bool,
+    pub fail_closed_hold: bool,
+}
+
+fn sleep_guard_noop(phase: SleepGuardPhase, fail_closed_hold: bool) -> SleepGuardAction {
+    SleepGuardAction {
+        next_phase: phase,
+        start_lock_service: false,
+        release_inhibitor_fd: false,
+        acquire_inhibitor_fd: false,
+        fail_closed_hold,
+    }
+}
+
+/// Evaluate the formally verified `systemd-logind` delay-inhibitor state machine.
+///
+/// Key invariants proved in `lean/Proofs/AuthPolicyProofs.lean`:
+/// - `release_inhibitor_fd` is NEVER `true` when `lock_already_active == false`.
+/// - `PrepareForSleepStart` while unlocked ALWAYS starts `nullg-lock.service` and
+///   keeps the delay inhibitor held until `LockConfirmedReady` with `lock_already_active == true`.
+/// - `LockFailedOrTimeout` holds the inhibitor fail-closed (`fail_closed_hold == true`).
+/// - `PrepareForSleepResume` ALWAYS re-acquires a fresh delay inhibitor (`acquire_inhibitor_fd == true`).
+/// - `SessionLockRequest` NEVER releases the sleep inhibitor.
+pub fn evaluate_sleep_guard(
+    phase: SleepGuardPhase,
+    event: SleepGuardEvent,
+    lock_already_active: bool,
+) -> SleepGuardAction {
+    match event {
+        SleepGuardEvent::PrepareForSleepResume => SleepGuardAction {
+            next_phase: SleepGuardPhase::Unarmed,
+            start_lock_service: false,
+            release_inhibitor_fd: false,
+            acquire_inhibitor_fd: true,
+            fail_closed_hold: false,
+        },
+        SleepGuardEvent::SessionLockRequest => SleepGuardAction {
+            next_phase: phase,
+            start_lock_service: !lock_already_active,
+            release_inhibitor_fd: false,
+            acquire_inhibitor_fd: false,
+            fail_closed_hold: false,
+        },
+        SleepGuardEvent::InhibitorAcquired => match phase {
+            SleepGuardPhase::Unarmed => sleep_guard_noop(SleepGuardPhase::Armed, false),
+            SleepGuardPhase::Armed => sleep_guard_noop(SleepGuardPhase::Armed, false),
+            SleepGuardPhase::AwaitingLock => sleep_guard_noop(SleepGuardPhase::AwaitingLock, false),
+            SleepGuardPhase::Sleeping => sleep_guard_noop(SleepGuardPhase::Sleeping, false),
+            SleepGuardPhase::FailClosedHold => {
+                sleep_guard_noop(SleepGuardPhase::FailClosedHold, true)
+            }
+        },
+        SleepGuardEvent::InhibitorAcquireFailed => match phase {
+            SleepGuardPhase::Unarmed => SleepGuardAction {
+                next_phase: SleepGuardPhase::Unarmed,
+                start_lock_service: false,
+                release_inhibitor_fd: false,
+                acquire_inhibitor_fd: true,
+                fail_closed_hold: false,
+            },
+            SleepGuardPhase::Armed => sleep_guard_noop(SleepGuardPhase::Armed, false),
+            SleepGuardPhase::AwaitingLock => sleep_guard_noop(SleepGuardPhase::AwaitingLock, false),
+            SleepGuardPhase::Sleeping => sleep_guard_noop(SleepGuardPhase::Sleeping, false),
+            SleepGuardPhase::FailClosedHold => {
+                sleep_guard_noop(SleepGuardPhase::FailClosedHold, true)
+            }
+        },
+        SleepGuardEvent::PrepareForSleepStart => match phase {
+            SleepGuardPhase::Unarmed => {
+                if lock_already_active {
+                    sleep_guard_noop(SleepGuardPhase::Sleeping, false)
+                } else {
+                    SleepGuardAction {
+                        next_phase: SleepGuardPhase::AwaitingLock,
+                        start_lock_service: true,
+                        release_inhibitor_fd: false,
+                        acquire_inhibitor_fd: false,
+                        fail_closed_hold: false,
+                    }
+                }
+            }
+            SleepGuardPhase::Armed => {
+                if lock_already_active {
+                    SleepGuardAction {
+                        next_phase: SleepGuardPhase::Sleeping,
+                        start_lock_service: false,
+                        release_inhibitor_fd: true,
+                        acquire_inhibitor_fd: false,
+                        fail_closed_hold: false,
+                    }
+                } else {
+                    SleepGuardAction {
+                        next_phase: SleepGuardPhase::AwaitingLock,
+                        start_lock_service: true,
+                        release_inhibitor_fd: false,
+                        acquire_inhibitor_fd: false,
+                        fail_closed_hold: false,
+                    }
+                }
+            }
+            SleepGuardPhase::AwaitingLock => sleep_guard_noop(SleepGuardPhase::AwaitingLock, false),
+            SleepGuardPhase::Sleeping => sleep_guard_noop(SleepGuardPhase::Sleeping, false),
+            SleepGuardPhase::FailClosedHold => {
+                sleep_guard_noop(SleepGuardPhase::FailClosedHold, true)
+            }
+        },
+        SleepGuardEvent::LockConfirmedReady => match phase {
+            SleepGuardPhase::AwaitingLock | SleepGuardPhase::FailClosedHold => {
+                if lock_already_active {
+                    SleepGuardAction {
+                        next_phase: SleepGuardPhase::Sleeping,
+                        start_lock_service: false,
+                        release_inhibitor_fd: true,
+                        acquire_inhibitor_fd: false,
+                        fail_closed_hold: false,
+                    }
+                } else {
+                    sleep_guard_noop(SleepGuardPhase::FailClosedHold, true)
+                }
+            }
+            SleepGuardPhase::Unarmed => SleepGuardAction {
+                next_phase: SleepGuardPhase::Unarmed,
+                start_lock_service: false,
+                release_inhibitor_fd: false,
+                acquire_inhibitor_fd: true,
+                fail_closed_hold: false,
+            },
+            SleepGuardPhase::Armed => sleep_guard_noop(SleepGuardPhase::Armed, false),
+            SleepGuardPhase::Sleeping => sleep_guard_noop(SleepGuardPhase::Sleeping, false),
+        },
+        SleepGuardEvent::LockFailedOrTimeout => match phase {
+            SleepGuardPhase::AwaitingLock | SleepGuardPhase::FailClosedHold => {
+                sleep_guard_noop(SleepGuardPhase::FailClosedHold, true)
+            }
+            SleepGuardPhase::Unarmed => SleepGuardAction {
+                next_phase: SleepGuardPhase::Unarmed,
+                start_lock_service: false,
+                release_inhibitor_fd: false,
+                acquire_inhibitor_fd: true,
+                fail_closed_hold: false,
+            },
+            SleepGuardPhase::Armed => sleep_guard_noop(SleepGuardPhase::Armed, false),
+            SleepGuardPhase::Sleeping => sleep_guard_noop(SleepGuardPhase::Sleeping, false),
+        },
+    }
+}
+
 /// Decide the authorized action for the dev-only initramfs TinySSH LUKS2 unlock
 /// binary (`nullg-initrd-unlock`).
 ///
@@ -673,5 +862,68 @@ mod tests {
             decide_initrd_command(false, InitrdCmdToken::Unlock, false),
             InitrdAction::Reject
         );
+    }
+
+    #[test]
+    fn sleep_guard_never_releases_inhibitor_unlocked_and_rearms_on_resume() {
+        assert!(is_sleep_lock_timeout_valid(1));
+        assert!(is_sleep_lock_timeout_valid(10));
+        assert!(is_sleep_lock_timeout_valid(15));
+        assert!(!is_sleep_lock_timeout_valid(0));
+        assert!(!is_sleep_lock_timeout_valid(16));
+
+        // Exhaustive check: release_inhibitor_fd is NEVER true when lock_already_active == false.
+        let phases = [
+            SleepGuardPhase::Unarmed,
+            SleepGuardPhase::Armed,
+            SleepGuardPhase::AwaitingLock,
+            SleepGuardPhase::Sleeping,
+            SleepGuardPhase::FailClosedHold,
+        ];
+        let events = [
+            SleepGuardEvent::InhibitorAcquired,
+            SleepGuardEvent::InhibitorAcquireFailed,
+            SleepGuardEvent::PrepareForSleepStart,
+            SleepGuardEvent::LockConfirmedReady,
+            SleepGuardEvent::LockFailedOrTimeout,
+            SleepGuardEvent::PrepareForSleepResume,
+            SleepGuardEvent::SessionLockRequest,
+        ];
+        for p in phases {
+            for e in events {
+                let act = evaluate_sleep_guard(p, e, false);
+                assert!(
+                    !act.release_inhibitor_fd,
+                    "MUST NEVER release sleep inhibitor while unlocked: phase={p:?} event={e:?}"
+                );
+            }
+        }
+
+        // Full suspend/resume lifecycle trace
+        let a1 = evaluate_sleep_guard(SleepGuardPhase::Unarmed, SleepGuardEvent::InhibitorAcquired, false);
+        assert_eq!(a1.next_phase, SleepGuardPhase::Armed);
+
+        let a2 = evaluate_sleep_guard(a1.next_phase, SleepGuardEvent::PrepareForSleepStart, false);
+        assert_eq!(a2.next_phase, SleepGuardPhase::AwaitingLock);
+        assert!(a2.start_lock_service);
+        assert!(!a2.release_inhibitor_fd);
+
+        let a_fail = evaluate_sleep_guard(a2.next_phase, SleepGuardEvent::LockFailedOrTimeout, false);
+        assert_eq!(a_fail.next_phase, SleepGuardPhase::FailClosedHold);
+        assert!(!a_fail.release_inhibitor_fd);
+        assert!(a_fail.fail_closed_hold);
+
+        let a3 = evaluate_sleep_guard(a2.next_phase, SleepGuardEvent::LockConfirmedReady, true);
+        assert_eq!(a3.next_phase, SleepGuardPhase::Sleeping);
+        assert!(a3.release_inhibitor_fd);
+
+        let a4 = evaluate_sleep_guard(a3.next_phase, SleepGuardEvent::PrepareForSleepResume, true);
+        assert_eq!(a4.next_phase, SleepGuardPhase::Unarmed);
+        assert!(a4.acquire_inhibitor_fd);
+        assert!(!a4.release_inhibitor_fd);
+
+        let a_man = evaluate_sleep_guard(SleepGuardPhase::Armed, SleepGuardEvent::SessionLockRequest, false);
+        assert!(a_man.start_lock_service);
+        assert!(!a_man.release_inhibitor_fd);
     }
 }

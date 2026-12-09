@@ -1,0 +1,22 @@
+# NullG v3.2 — Lean-verified systemd-logind sleep/lid-close session lock guard
+# Install path: /usr/lib/systemd/user/nullg-sleep-guard.service
+# Governance: CNL-20261207-A518
+
+[Unit]
+Description=NullG Fail-Closed Sleep and Lid-Close Session Lock Guard
+Documentation=https://github.com/mischa-thisness/nullg
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/nullg-login sleep-guard --require-oom-protect --timeout-secs 10
+OOMScoreAdjust=-900
+ManagedOOMPreference=omit
+Restart=always
+RestartSec=2s
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=graphical-session.target

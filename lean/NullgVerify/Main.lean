@@ -15,6 +15,7 @@ Usage:
   nullg-verify --check-greetd-config <file>
   nullg-verify --check-greetd-dropin <file>
   nullg-verify --check-lock-service <file>
+  nullg-verify --check-sleep-guard <file>
   nullg-verify --check-catalog <schema5-json-file>
   nullg-verify --check-spec-pins <pins-file> --root <repo-root>
   nullg-verify --self-test
@@ -150,6 +151,7 @@ private def printUsage : IO Unit := do
   IO.eprintln "  nullg-verify --check-greetd-config <file>"
   IO.eprintln "  nullg-verify --check-greetd-dropin <file>"
   IO.eprintln "  nullg-verify --check-lock-service <file>"
+  IO.eprintln "  nullg-verify --check-sleep-guard <file>"
   IO.eprintln "  nullg-verify --check-catalog <schema5-json-file>"
   IO.eprintln "  nullg-verify --check-spec-pins <pins-file> --root <repo-root>"
   IO.eprintln "  nullg-verify --self-test"
@@ -226,6 +228,11 @@ private def runSelfTest : IO UInt32 := do
   let badLockSvc := "[Unit]\nBefore=sleep.target suspend.target\n[Service]\nExecStart=/usr/bin/nullg-login lock --require-oom-protect\nOOMScoreAdjust=-900\nPrivateTmp=yes\n"
   ok := (← assertCase "lock service accepts OOMScoreAdjust=-900 + Before=sleep.target without PrivateTmp" (checkLockServiceContent goodLockSvc)) && ok
   ok := (← assertCase "lock service rejects PrivateTmp=yes userns hazard" (!checkLockServiceContent badLockSvc)) && ok
+
+  let goodSleepGuard := "[Service]\nType=notify\nExecStart=/usr/bin/nullg-login sleep-guard --require-oom-protect --timeout-secs 10\nOOMScoreAdjust=-900\nManagedOOMPreference=omit\nRestart=always\nNoNewPrivileges=yes\n[Install]\nWantedBy=graphical-session.target\n"
+  let badSleepGuardShell := "[Service]\nType=notify\nExecStart=/bin/sh -c swayidle\nOOMScoreAdjust=-900\nManagedOOMPreference=omit\nRestart=always\nNoNewPrivileges=yes\n[Install]\nWantedBy=graphical-session.target\n"
+  ok := (← assertCase "sleep-guard service accepts pure-Rust notify + OOMScoreAdjust=-900 + ManagedOOMPreference=omit" (checkSleepGuardServiceContent goodSleepGuard)) && ok
+  ok := (← assertCase "sleep-guard service rejects shell/swayidle wrappers" (!checkSleepGuardServiceContent badSleepGuardShell)) && ok
 
   let shaEmpty := sha256StringHex ""
   let shaAbc := sha256StringHex "abc"
@@ -345,6 +352,14 @@ def main (args : List String) : IO UInt32 := do
       return 0
     else
       IO.eprintln s!"FAIL: lock service '{path}' violates NullG fail-closed lockscreen service contract"
+      return 1
+  | ["--check-sleep-guard", path] =>
+    let content ← IO.FS.readFile path
+    if checkSleepGuardServiceContent content then
+      IO.println s!"PASS: sleep-guard service '{path}' enforces pure-Rust Type=notify, OOMScoreAdjust=-900, ManagedOOMPreference=omit"
+      return 0
+    else
+      IO.eprintln s!"FAIL: sleep-guard service '{path}' violates NullG fail-closed sleep-guard service contract"
       return 1
   | ["--check-catalog", path] =>
     let content ← IO.FS.readFile path

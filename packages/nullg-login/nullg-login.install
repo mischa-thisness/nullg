@@ -3,6 +3,8 @@ post_install() {
 ==> nullg-login installed:
     - greetd drop-in installed at /usr/lib/systemd/system/greetd.service.d/10-nullg.conf
       (OOMScoreAdjust=-900, ManagedOOMPreference=omit, WantedBy=graphical.target)
+    - User services installed at /usr/lib/systemd/user/{nullg-lock,nullg-sleep-guard}.service
+      (enable sleep/lid-close lock guard with: systemctl --user enable --now nullg-sleep-guard.service)
     - Templates installed at /usr/share/nullg/login/{greetd-config.toml,pam.d-greetd}
     - Verify /etc/pam.d/greetd loads pam_oo7.so so oo7-daemon unlocks at password login.
 EOF

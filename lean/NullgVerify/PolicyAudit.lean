@@ -579,6 +579,36 @@ def checkLockServiceChars (content : List Char) : Bool :=
 def checkLockServiceContent (content : String) : Bool :=
   checkLockServiceChars content.toList
 
+def sleepGuardServiceLineForbiddenChars (line : List Char) : Bool :=
+  containsChars line "PrivateTmp=yes".toList ||
+  containsChars line "--allow-unprotected-oom".toList ||
+  containsChars line "/bin/sh".toList ||
+  containsChars line "/bin/bash".toList ||
+  containsChars line "swayidle".toList ||
+  containsChars line "pam_fprintd".toList ||
+  containsChars line "aurora-xart".toList
+
+/-- Audit `/usr/lib/systemd/user/nullg-sleep-guard.service`:
+    Requires `Type=notify`, `OOMScoreAdjust=-900`, `ManagedOOMPreference=omit`,
+    `Restart=always`, `NoNewPrivileges=yes`, `WantedBy=graphical-session.target`,
+    and native Rust `/usr/bin/nullg-login sleep-guard --require-oom-protect`;
+    forbids shell wrappers, `swayidle`, `PrivateTmp=yes`, and `--allow-unprotected-oom`. -/
+def checkSleepGuardServiceChars (content : List Char) : Bool :=
+  let lines := activeHashLines content
+  let noForbidden := lines.all (fun l => !sleepGuardServiceLineForbiddenChars l)
+  let hasNotify := lines.any (fun l => containsChars l "Type=notify".toList)
+  let hasOom := lines.any (fun l => containsChars l "OOMScoreAdjust=-900".toList)
+  let hasOomdOmit := lines.any (fun l => containsChars l "ManagedOOMPreference=omit".toList)
+  let hasRestart := lines.any (fun l => containsChars l "Restart=always".toList)
+  let hasNoNewPriv := lines.any (fun l => containsChars l "NoNewPrivileges=yes".toList)
+  let hasWantedBy := lines.any (fun l => containsChars l "WantedBy=graphical-session.target".toList)
+  let hasExec := lines.any (fun l =>
+    containsChars l "/usr/bin/nullg-login sleep-guard --require-oom-protect".toList)
+  noForbidden && hasNotify && hasOom && hasOomdOmit && hasRestart && hasNoNewPriv && hasWantedBy && hasExec
+
+def checkSleepGuardServiceContent (content : String) : Bool :=
+  checkSleepGuardServiceChars content.toList
+
 /-! ## Formal Audit Soundness Theorems (0 `sorryAx`, 0 `Lean.ofReduceBool`) -/
 
 /-- Universally quantified soundness: ANY SoC token containing `t6031` (case-insensitive)
@@ -831,6 +861,29 @@ theorem lock_service_examples_sound :
       "Before=sleep.target\n/usr/bin/nullg-login lock --require-oom-protect\nOOMScoreAdjust=-900\n".toList = true ∧
     checkLockServiceChars
       "Before=sleep.target\n/usr/bin/nullg-login lock --require-oom-protect\nOOMScoreAdjust=-900\nPrivateTmp=yes\n".toList = false := by
+  decide
+
+/-- Universally quantified soundness: ANY active line in `nullg-sleep-guard.service`
+    matching `sleepGuardServiceLineForbiddenChars` (e.g. `PrivateTmp=yes`,
+    `--allow-unprotected-oom`, `/bin/sh`, `/bin/bash`, or `swayidle`) causes
+    `checkSleepGuardServiceChars` to reject fail-closed. -/
+theorem sleep_guard_service_rejects_forbidden_line (content : List Char) (line : List Char)
+    (hmem : line ∈ activeHashLines content)
+    (hbad : sleepGuardServiceLineForbiddenChars line = true) :
+    checkSleepGuardServiceChars content = false := by
+  unfold checkSleepGuardServiceChars
+  cases hall : (activeHashLines content).all (fun l => !sleepGuardServiceLineForbiddenChars l)
+  · simp only [hall, Bool.false_and]
+  · have htrue := List.all_eq_true.mp hall line hmem
+    rw [hbad] at htrue
+    cases htrue
+
+set_option maxRecDepth 2048 in
+theorem sleep_guard_service_examples_sound :
+    checkSleepGuardServiceChars
+      "Type=notify\n/usr/bin/nullg-login sleep-guard --require-oom-protect\nOOMScoreAdjust=-900\nManagedOOMPreference=omit\nRestart=always\nNoNewPrivileges=yes\nWantedBy=graphical-session.target\n".toList = true ∧
+    checkSleepGuardServiceChars "swayidle\n".toList = false ∧
+    checkSleepGuardServiceChars "--allow-unprotected-oom\n".toList = false := by
   decide
 
 end NullgVerify.PolicyAudit

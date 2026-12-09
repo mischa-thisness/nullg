@@ -19,6 +19,8 @@ pub mod auth;
 #[forbid(unsafe_code)]
 pub mod cryptkey;
 #[forbid(unsafe_code)]
+pub mod dbus_wire;
+#[forbid(unsafe_code)]
 pub mod greetd;
 #[forbid(unsafe_code)]
 pub mod initrd_unlock;
@@ -30,6 +32,8 @@ pub mod oom;
 pub mod render;
 #[forbid(unsafe_code)]
 pub mod secret;
+#[forbid(unsafe_code)]
+pub mod sleep_guard;
 #[forbid(unsafe_code)]
 pub mod wayland_wire;
 

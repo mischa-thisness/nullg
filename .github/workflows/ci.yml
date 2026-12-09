@@ -76,6 +76,7 @@ jobs:
           lake exe nullg-verify --check-greetd-config ../overlay/etc/greetd/config.toml
           lake exe nullg-verify --check-greetd-dropin ../overlay/usr/lib/systemd/system/greetd.service.d/10-nullg.conf
           lake exe nullg-verify --check-lock-service ../overlay/usr/lib/systemd/user/nullg-lock.service
+          lake exe nullg-verify --check-sleep-guard ../overlay/usr/lib/systemd/user/nullg-sleep-guard.service
           lake exe nullg-verify --check-catalog ../catalogs/nullg-v0.1.schema5.json
           lake exe nullg-verify --check-spec-pins ../spec-pins.sha256 --root ..
       - name: Cross-check spec-pins.sha256 via Python verifier

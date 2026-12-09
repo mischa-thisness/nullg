@@ -3,7 +3,7 @@
 
 pkgname=nullg-login
 pkgver=0.1.0
-pkgrel=7
+pkgrel=8
 pkgdesc='NullG minimal greetd IPC greeter and fail-closed Wayland ext_session_lock_v1 lockscreen'
 arch=('aarch64')
 url='https://github.com/mischa-thisness/nullg'
@@ -52,6 +52,8 @@ package() {
     "$pkgdir/usr/lib/systemd/system/greetd.service.d/10-nullg.conf"
   install -Dm0644 "$root/overlay/usr/lib/systemd/user/nullg-lock.service" \
     "$pkgdir/usr/lib/systemd/user/nullg-lock.service"
+  install -Dm0644 "$root/overlay/usr/lib/systemd/user/nullg-sleep-guard.service" \
+    "$pkgdir/usr/lib/systemd/user/nullg-sleep-guard.service"
   install -Dm0644 "$root/overlay/etc/greetd/config.toml" \
     "$pkgdir/usr/share/nullg/login/greetd-config.toml"
   install -Dm0644 "$root/overlay/etc/pam.d/greetd" \

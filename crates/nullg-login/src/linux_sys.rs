@@ -11,10 +11,15 @@
 #![allow(unsafe_code)]
 
 use crate::cryptkey::KeyringBackend;
+use crate::dbus_wire::{
+    self, decode_next_message as decode_dbus_message, DbusMessage, MATCH_PREPARE_FOR_SLEEP,
+    MATCH_SESSION_LOCK, MSG_ERROR, MSG_METHOD_RETURN, MSG_SIGNAL,
+};
 use crate::greetd::{GreetdClient, GreetdError, GreeterPrompt};
 use crate::lock_state::{LockBackend, LockEvent, LockVisualStatus, OutputId, VtGuard};
 use crate::render::write_lock_frame;
 use crate::secret::SecretString;
+use crate::sleep_guard::{LogindSignal, SleepGuardBackend};
 use crate::wayland_wire::{
     self, decode_next_message, map_evdev_key_with_mods, opcodes, EvdevKeyAction, PayloadReader,
     RawMessage, WL_DISPLAY_ID, WL_SHM_FORMAT_ARGB8888,
@@ -871,6 +876,316 @@ impl LockBackend for WaylandLockBackend {
     }
 
     fn on_locked_confirmed(&mut self) {
+        sd_notify_ready();
+    }
+}
+
+/// Read a single CRLF-terminated SASL line byte-by-byte so we never over-read
+/// into subsequent binary D-Bus frames after `BEGIN\r\n`.
+fn read_sasl_line(stream: &mut UnixStream) -> Result<String, String> {
+    use std::io::Read;
+    let mut line = Vec::with_capacity(128);
+    let mut byte = [0u8; 1];
+    loop {
+        let n = stream
+            .read(&mut byte)
+            .map_err(|e| format!("D-Bus SASL read failed: {e}"))?;
+        if n == 0 {
+            return Err("D-Bus SASL EOF before newline".to_owned());
+        }
+        line.push(byte[0]);
+        if byte[0] == b'\n' {
+            break;
+        }
+        if line.len() > 1024 {
+            return Err("D-Bus SASL reply line exceeded 1024 bytes".to_owned());
+        }
+    }
+    String::from_utf8(line).map_err(|_| "non-UTF-8 D-Bus SASL line".to_owned())
+}
+
+/// Receive bytes and any `SCM_RIGHTS` file descriptors from the system D-Bus Unix socket.
+fn recv_dbus_chunk(
+    stream: &UnixStream,
+    out_bytes: &mut Vec<u8>,
+    out_fds: &mut VecDeque<OwnedFd>,
+) -> Result<usize, String> {
+    let mut data_buf = [0u8; 4096];
+    let mut cmsg_buf = [0usize; 32];
+    let cmsg_bytes = std::mem::size_of_val(&cmsg_buf);
+    let mut iov = libc::iovec {
+        iov_base: data_buf.as_mut_ptr() as *mut libc::c_void,
+        iov_len: data_buf.len(),
+    };
+    let (n, msg) = loop {
+        // SAFETY: POD `msghdr` initialized with aligned stack buffers valid for `recvmsg`.
+        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = cmsg_buf.as_mut_ptr() as *mut libc::c_void;
+        msg.msg_controllen = cmsg_bytes as _;
+
+        // SAFETY: `stream` is open; `msg` buffers are valid and writable.
+        let n = unsafe { libc::recvmsg(stream.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC) };
+        if n < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(format!("D-Bus recvmsg failed: {err}"));
+        }
+        break (n, msg);
+    };
+    if n == 0 {
+        return Err("system D-Bus connection closed (EOF)".to_owned());
+    }
+
+    // SAFETY: Walk ancillary `SCM_RIGHTS` messages and wrap each received FD in `OwnedFd`.
+    unsafe {
+        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+        while !cmsg.is_null() {
+            if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
+                let data_ptr = libc::CMSG_DATA(cmsg);
+                let header_len = libc::CMSG_LEN(0) as usize;
+                let total_len = (*cmsg).cmsg_len as usize;
+                if total_len >= header_len {
+                    let payload_bytes = total_len - header_len;
+                    let fd_count = payload_bytes / std::mem::size_of::<RawFd>();
+                    for i in 0..fd_count {
+                        let mut raw_fd: RawFd = -1;
+                        std::ptr::copy_nonoverlapping(
+                            data_ptr.add(i * std::mem::size_of::<RawFd>()),
+                            &mut raw_fd as *mut RawFd as *mut u8,
+                            std::mem::size_of::<RawFd>(),
+                        );
+                        if raw_fd >= 0 {
+                            out_fds.push_back(OwnedFd::from_raw_fd(raw_fd));
+                        }
+                    }
+                }
+            }
+            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+        }
+    }
+
+    let count = n as usize;
+    out_bytes.extend_from_slice(&data_buf[..count]);
+    Ok(count)
+}
+
+/// Pure-Rust Linux system D-Bus backend for `nullg-login sleep-guard`.
+pub struct LinuxDbusSleepGuardBackend {
+    stream: UnixStream,
+    next_serial: u32,
+    rx_bytes: Vec<u8>,
+    rx_fds: VecDeque<OwnedFd>,
+    pending_signals: VecDeque<LogindSignal>,
+}
+
+impl LinuxDbusSleepGuardBackend {
+    /// Connect to `sock_path` (default `/run/dbus/system_bus_socket`), authenticate
+    /// via SASL `EXTERNAL` + `NEGOTIATE_UNIX_FD`, register with `org.freedesktop.DBus`,
+    /// and subscribe to `PrepareForSleep` and `Session::Lock`.
+    pub fn connect(sock_path: &str) -> Result<Self, String> {
+        let mut stream = UnixStream::connect(sock_path)
+            .map_err(|e| format!("connect({sock_path}): {e}"))?;
+
+        // SAFETY: `geteuid` is an always-safe POSIX process query.
+        let uid = unsafe { libc::geteuid() };
+        stream
+            .write_all(&dbus_wire::encode_sasl_external(uid))
+            .and_then(|()| stream.flush())
+            .map_err(|e| format!("D-Bus AUTH EXTERNAL write failed: {e}"))?;
+        let auth_reply = read_sasl_line(&mut stream)?;
+        if !auth_reply.starts_with("OK ") {
+            return Err(format!(
+                "D-Bus SASL EXTERNAL rejected: {}",
+                auth_reply.trim()
+            ));
+        }
+
+        stream
+            .write_all(b"NEGOTIATE_UNIX_FD\r\n")
+            .and_then(|()| stream.flush())
+            .map_err(|e| format!("D-Bus NEGOTIATE_UNIX_FD write failed: {e}"))?;
+        let fd_reply = read_sasl_line(&mut stream)?;
+        if !fd_reply.starts_with("AGREE_UNIX_FD") {
+            return Err(format!(
+                "D-Bus UNIX_FD negotiation rejected: {}",
+                fd_reply.trim()
+            ));
+        }
+
+        stream
+            .write_all(b"BEGIN\r\n")
+            .and_then(|()| stream.flush())
+            .map_err(|e| format!("D-Bus BEGIN write failed: {e}"))?;
+
+        let mut backend = Self {
+            stream,
+            next_serial: 1,
+            rx_bytes: Vec::with_capacity(4096),
+            rx_fds: VecDeque::new(),
+            pending_signals: VecDeque::new(),
+        };
+
+        let hello_serial = backend.alloc_serial();
+        backend.send_raw(&dbus_wire::encode_hello(hello_serial))?;
+        let _ = backend.wait_for_reply(hello_serial)?;
+
+        let m1 = backend.alloc_serial();
+        backend.send_raw(&dbus_wire::encode_add_match(m1, MATCH_PREPARE_FOR_SLEEP))?;
+        let _ = backend.wait_for_reply(m1)?;
+
+        let m2 = backend.alloc_serial();
+        backend.send_raw(&dbus_wire::encode_add_match(m2, MATCH_SESSION_LOCK))?;
+        let _ = backend.wait_for_reply(m2)?;
+
+        Ok(backend)
+    }
+
+    fn alloc_serial(&mut self) -> u32 {
+        let s = self.next_serial;
+        self.next_serial = self.next_serial.wrapping_add(1).max(1);
+        s
+    }
+
+    fn send_raw(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.stream
+            .write_all(bytes)
+            .and_then(|()| self.stream.flush())
+            .map_err(|e| format!("D-Bus write failed: {e}"))
+    }
+
+    fn pump_one_message(&mut self) -> Result<(DbusMessage, Vec<OwnedFd>), String> {
+        loop {
+            match decode_dbus_message(&self.rx_bytes) {
+                Ok(Some((msg, consumed))) => {
+                    self.rx_bytes.drain(..consumed);
+                    let mut msg_fds = Vec::with_capacity(msg.unix_fds as usize);
+                    for _ in 0..msg.unix_fds {
+                        if let Some(fd) = self.rx_fds.pop_front() {
+                            msg_fds.push(fd);
+                        }
+                    }
+                    return Ok((msg, msg_fds));
+                }
+                Ok(None) => {
+                    recv_dbus_chunk(&self.stream, &mut self.rx_bytes, &mut self.rx_fds)?;
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+
+    fn queue_if_signal(&mut self, msg: &DbusMessage) {
+        if msg.msg_type != MSG_SIGNAL {
+            return;
+        }
+        match (msg.interface.as_deref(), msg.member.as_deref()) {
+            (Some("org.freedesktop.login1.Manager"), Some("PrepareForSleep")) => {
+                if let Ok(active) = msg.body_bool() {
+                    self.pending_signals
+                        .push_back(LogindSignal::PrepareForSleep(active));
+                }
+            }
+            (Some("org.freedesktop.login1.Session"), Some("Lock")) => {
+                self.pending_signals.push_back(LogindSignal::SessionLock);
+            }
+            _ => {}
+        }
+    }
+
+    fn wait_for_reply(&mut self, expected_serial: u32) -> Result<(DbusMessage, Vec<OwnedFd>), String> {
+        loop {
+            let (msg, fds) = self.pump_one_message()?;
+            if msg.reply_serial == Some(expected_serial) {
+                if msg.msg_type == MSG_ERROR {
+                    let err_name = msg.error_name.as_deref().unwrap_or("unknown");
+                    let detail = msg.body_string().unwrap_or_default();
+                    return Err(format!("D-Bus error {err_name}: {detail}"));
+                }
+                if msg.msg_type == MSG_METHOD_RETURN {
+                    return Ok((msg, fds));
+                }
+            }
+            self.queue_if_signal(&msg);
+        }
+    }
+}
+
+impl SleepGuardBackend for LinuxDbusSleepGuardBackend {
+    type Inhibitor = OwnedFd;
+
+    fn acquire_sleep_inhibitor(&mut self) -> Result<Self::Inhibitor, String> {
+        let serial = self.alloc_serial();
+        let frame = dbus_wire::encode_inhibit_sleep(
+            serial,
+            "NullG Sleep Guard",
+            "Lock Wayland session via ext_session_lock_v1 before sleep",
+        );
+        self.send_raw(&frame)?;
+        let (reply, mut fds) = self.wait_for_reply(serial)?;
+        let idx = reply.body_u32().map_err(|e| e.to_string())? as usize;
+        if idx >= fds.len() {
+            return Err(format!(
+                "logind Inhibit reply referenced fd index {idx} but only {} fd(s) received",
+                fds.len()
+            ));
+        }
+        Ok(fds.swap_remove(idx))
+    }
+
+    fn release_sleep_inhibitor(&mut self, handle: Self::Inhibitor) {
+        drop(handle);
+    }
+
+    fn is_lock_active(&self) -> bool {
+        std::process::Command::new("/usr/bin/systemctl")
+            .args(["--user", "is-active", "--quiet", "nullg-lock.service"])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    fn start_lock_and_wait_ready(&mut self, timeout_secs: u32) -> Result<bool, String> {
+        let mut child = std::process::Command::new("/usr/bin/systemctl")
+            .args(["--user", "start", "nullg-lock.service"])
+            .spawn()
+            .map_err(|e| format!("failed to spawn systemctl --user start nullg-lock.service: {e}"))?;
+
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(u64::from(timeout_secs));
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(status.success() && self.is_lock_active()),
+                Ok(None) => {
+                    if std::time::Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Ok(false);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("systemctl wait failed: {e}"));
+                }
+            }
+        }
+    }
+
+    fn next_signal(&mut self) -> Result<LogindSignal, String> {
+        loop {
+            if let Some(sig) = self.pending_signals.pop_front() {
+                return Ok(sig);
+            }
+            let (msg, _fds) = self.pump_one_message()?;
+            self.queue_if_signal(&msg);
+        }
+    }
+
+    fn on_ready(&mut self) {
         sd_notify_ready();
     }
 }

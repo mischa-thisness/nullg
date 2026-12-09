@@ -13,7 +13,7 @@ use nullg_login::lock_state::{
 use nullg_login::oom::{
     check_oom_score_adj, parse_oom_score_adj, validate_embedded_templates, OomError,
     OOM_SCORE_ADJ_REQUIRED, TEMPLATE_GREETD_CONFIG, TEMPLATE_GREETD_SYSTEMD_DROPIN,
-    TEMPLATE_LOCK_SERVICE, TEMPLATE_PAM_GREETD,
+    TEMPLATE_LOCK_SERVICE, TEMPLATE_PAM_GREETD, TEMPLATE_SLEEP_GUARD_SERVICE,
 };
 use nullg_login::render::{palette_for_status, write_lock_frame};
 use nullg_login::secret::{scrub_bytes, SecretString};
@@ -681,6 +681,9 @@ fn oom_score_adj_and_templates_satisfy_nullg_v32_contract() {
     assert!(TEMPLATE_GREETD_SYSTEMD_DROPIN.contains("OOMScoreAdjust=-900"));
     assert!(TEMPLATE_GREETD_SYSTEMD_DROPIN.contains("WantedBy=graphical.target"));
     assert!(TEMPLATE_LOCK_SERVICE.contains("OOMScoreAdjust=-900"));
+    assert!(TEMPLATE_SLEEP_GUARD_SERVICE.contains("OOMScoreAdjust=-900"));
+    assert!(TEMPLATE_SLEEP_GUARD_SERVICE.contains("ManagedOOMPreference=omit"));
+    assert!(TEMPLATE_SLEEP_GUARD_SERVICE.contains("/usr/bin/nullg-login sleep-guard"));
     assert!(TEMPLATE_GREETD_CONFIG.contains("niri-session"));
 }
 
@@ -1242,4 +1245,283 @@ Message=Please enter passphrase for disk aurora-root:
     scrub_datagram(&mut dgram);
     assert!(dgram.is_empty());
     assert!(build_ask_password_datagram("\r\n").is_none());
+}
+
+// ============================================================================
+// 7. Pure-Rust D-Bus 1.0 Wire Codec & Lean-4-Governed Sleep Guard Tests
+// ============================================================================
+
+#[test]
+fn dbus_wire_encode_decode_roundtrip_and_fuzzing() {
+    use nullg_login::dbus_wire::{
+        decode_next_message as decode_dbus, encode_add_match, encode_hello, encode_inhibit_sleep,
+        encode_sasl_external, encode_signal_for_test, DbusWireError, MATCH_PREPARE_FOR_SLEEP,
+        MAX_DBUS_MSG_BYTES, MSG_METHOD_CALL, MSG_SIGNAL,
+    };
+
+    // 1. SASL EXTERNAL line for UID 1000 ("1000" -> hex "31303030").
+    assert_eq!(encode_sasl_external(1000), b"\0AUTH EXTERNAL 31303030\r\n");
+
+    // 2. Method calls encode cleanly and decode back with matching metadata.
+    let hello = encode_hello(1);
+    assert_eq!(decode_dbus(&hello[..15]).unwrap(), None);
+    let (hmsg, hlen) = decode_dbus(&hello).unwrap().expect("complete hello");
+    assert_eq!(hlen, hello.len());
+    assert_eq!(hmsg.msg_type, MSG_METHOD_CALL);
+    assert_eq!(hmsg.serial, 1);
+    assert_eq!(hmsg.interface.as_deref(), Some("org.freedesktop.DBus"));
+    assert_eq!(hmsg.member.as_deref(), Some("Hello"));
+    assert!(hmsg.body.is_empty());
+
+    let add_match = encode_add_match(2, MATCH_PREPARE_FOR_SLEEP);
+    let (mmsg, mlen) = decode_dbus(&add_match).unwrap().expect("complete add_match");
+    assert_eq!(mlen, add_match.len());
+    assert_eq!(mmsg.member.as_deref(), Some("AddMatch"));
+    assert_eq!(mmsg.signature.as_deref(), Some("s"));
+    assert_eq!(mmsg.body_string().unwrap(), MATCH_PREPARE_FOR_SLEEP);
+
+    let inhibit = encode_inhibit_sleep(3, "NullG Sleep Guard", "Lock before sleep");
+    let (imsg, ilen) = decode_dbus(&inhibit).unwrap().expect("complete inhibit");
+    assert_eq!(ilen, inhibit.len());
+    assert_eq!(imsg.member.as_deref(), Some("Inhibit"));
+    assert_eq!(imsg.signature.as_deref(), Some("ssss"));
+    assert_eq!(imsg.body_string().unwrap(), "sleep");
+
+    // 3. PrepareForSleep(true/false) & Session::Lock signal roundtrips.
+    let sig_true = encode_signal_for_test(
+        10,
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+        "PrepareForSleep",
+        Some(true),
+    );
+    let (s1, l1) = decode_dbus(&sig_true).unwrap().expect("signal true");
+    assert_eq!(l1, sig_true.len());
+    assert_eq!(s1.msg_type, MSG_SIGNAL);
+    assert_eq!(s1.member.as_deref(), Some("PrepareForSleep"));
+    assert!(s1.body_bool().unwrap());
+
+    let sig_false = encode_signal_for_test(
+        11,
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+        "PrepareForSleep",
+        Some(false),
+    );
+    let (s2, _) = decode_dbus(&sig_false).unwrap().expect("signal false");
+    assert!(!s2.body_bool().unwrap());
+
+    let sig_lock = encode_signal_for_test(
+        12,
+        "/org/freedesktop/login1/session/c1",
+        "org.freedesktop.login1.Session",
+        "Lock",
+        None,
+    );
+    let (s3, _) = decode_dbus(&sig_lock).unwrap().expect("session lock");
+    assert_eq!(s3.interface.as_deref(), Some("org.freedesktop.login1.Session"));
+    assert_eq!(s3.member.as_deref(), Some("Lock"));
+    assert!(s3.body.is_empty());
+
+    // 4. Reject invalid endianness, unsupported protocol version, and oversized frames.
+    let mut bad_end = hello.clone();
+    bad_end[0] = b'X';
+    assert_eq!(
+        decode_dbus(&bad_end).unwrap_err(),
+        DbusWireError::InvalidEndianness(b'X')
+    );
+
+    let mut bad_ver = hello.clone();
+    bad_ver[3] = 2;
+    assert_eq!(
+        decode_dbus(&bad_ver).unwrap_err(),
+        DbusWireError::UnsupportedVersion(2)
+    );
+
+    let mut oversized = [0u8; 16];
+    oversized[0] = b'l';
+    oversized[1] = MSG_SIGNAL;
+    oversized[3] = 1;
+    let huge_body = (MAX_DBUS_MSG_BYTES as u32) + 64;
+    oversized[4..8].copy_from_slice(&huge_body.to_le_bytes());
+    assert!(matches!(
+        decode_dbus(&oversized).unwrap_err(),
+        DbusWireError::OversizedFrame(_)
+    ));
+
+    // 5. Deterministic 256-iteration wire fuzzer: zero panics on arbitrary bytes.
+    let mut seed: u64 = 0x517C_C1B7_2722_0A95;
+    let mut next_u64 = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for _ in 0..256 {
+        let len = (next_u64() % 256) as usize;
+        let mut buf = vec![0u8; len];
+        for b in &mut buf {
+            *b = (next_u64() & 0xFF) as u8;
+        }
+        if let Ok(Some((msg, consumed))) = decode_dbus(&buf) {
+            assert!(consumed >= 16 && consumed <= buf.len());
+            let _ = msg.body_bool();
+            let _ = msg.body_u32();
+            let _ = msg.body_string();
+        }
+    }
+}
+
+struct MockSleepBackend {
+    trace: TraceLog,
+    next_fd_id: u32,
+    lock_active: bool,
+    start_lock_result: Result<bool, String>,
+    fail_acquire: bool,
+    ready_notified: bool,
+}
+
+impl nullg_login::sleep_guard::SleepGuardBackend for MockSleepBackend {
+    type Inhibitor = u32;
+
+    fn acquire_sleep_inhibitor(&mut self) -> Result<Self::Inhibitor, String> {
+        if self.fail_acquire {
+            self.trace.push("ACQUIRE_FAIL");
+            return Err("logind unavailable".to_owned());
+        }
+        self.next_fd_id += 1;
+        let id = self.next_fd_id;
+        self.trace.push(format!("ACQUIRE:{id}"));
+        Ok(id)
+    }
+
+    fn release_sleep_inhibitor(&mut self, handle: Self::Inhibitor) {
+        self.trace.push(format!("RELEASE:{handle}"));
+    }
+
+    fn is_lock_active(&self) -> bool {
+        self.lock_active
+    }
+
+    fn start_lock_and_wait_ready(&mut self, timeout_secs: u32) -> Result<bool, String> {
+        self.trace.push(format!("START_LOCK:{timeout_secs}"));
+        match &self.start_lock_result {
+            Ok(true) => {
+                self.lock_active = true;
+                Ok(true)
+            }
+            Ok(false) => Ok(false),
+            Err(e) => Err(e.clone()),
+        }
+    }
+
+    fn next_signal(&mut self) -> Result<nullg_login::sleep_guard::LogindSignal, String> {
+        Err("eof".to_owned())
+    }
+
+    fn on_ready(&mut self) {
+        self.ready_notified = true;
+        self.trace.push("SD_READY");
+    }
+}
+
+#[test]
+fn sleep_guard_locks_before_releasing_inhibitor_rearms_and_fails_closed() {
+    use auth_policy_core::SleepGuardPhase;
+    use nullg_login::sleep_guard::{
+        LogindSignal, SleepGuardController, SleepGuardError, DEFAULT_SLEEP_LOCK_TIMEOUT_SECS,
+    };
+
+    // 1. Timeout validation mirrors Lean-4-verified `is_sleep_lock_timeout_valid` (1..=15).
+    let make_backend = |trace: TraceLog, lock_active: bool, start_ok: Result<bool, String>| {
+        MockSleepBackend {
+            trace,
+            next_fd_id: 0,
+            lock_active,
+            start_lock_result: start_ok,
+            fail_acquire: false,
+            ready_notified: false,
+        }
+    };
+    assert!(matches!(
+        SleepGuardController::new(make_backend(TraceLog::default(), false, Ok(true)), 0),
+        Err(SleepGuardError::InvalidTimeout(0))
+    ));
+    assert!(matches!(
+        SleepGuardController::new(make_backend(TraceLog::default(), false, Ok(true)), 16),
+        Err(SleepGuardError::InvalidTimeout(16))
+    ));
+
+    // 2. Full suspend -> lock -> release -> resume -> re-arm lifecycle (unlocked start).
+    let trace = TraceLog::default();
+    let mut ctrl = SleepGuardController::new(
+        make_backend(trace.clone(), false, Ok(true)),
+        DEFAULT_SLEEP_LOCK_TIMEOUT_SECS,
+    )
+    .expect("valid controller");
+    ctrl.arm_initial().expect("arm initial inhibitor");
+    assert_eq!(ctrl.phase(), SleepGuardPhase::Armed);
+    assert!(ctrl.holds_inhibitor());
+    assert!(ctrl.backend().ready_notified);
+
+    // PrepareForSleep(true) MUST start lock FIRST, and ONLY release inhibitor AFTER confirmed active!
+    ctrl.handle_signal(LogindSignal::PrepareForSleep(true))
+        .expect("handle suspend");
+    assert_eq!(ctrl.phase(), SleepGuardPhase::Sleeping);
+    assert!(!ctrl.holds_inhibitor());
+
+    // PrepareForSleep(false) MUST immediately re-acquire a fresh delay inhibitor FD!
+    ctrl.handle_signal(LogindSignal::PrepareForSleep(false))
+        .expect("handle resume");
+    assert_eq!(ctrl.phase(), SleepGuardPhase::Armed);
+    assert!(ctrl.holds_inhibitor());
+
+    // Second sleep while ALREADY locked skips redundant start_lock and releases immediately!
+    ctrl.handle_signal(LogindSignal::PrepareForSleep(true))
+        .expect("second suspend while locked");
+    assert_eq!(ctrl.phase(), SleepGuardPhase::Sleeping);
+    assert!(!ctrl.holds_inhibitor());
+
+    assert_eq!(
+        trace.snapshot(),
+        vec![
+            "ACQUIRE:1",
+            "SD_READY",
+            "START_LOCK:10",
+            "RELEASE:1",
+            "ACQUIRE:2",
+            "RELEASE:2",
+        ]
+    );
+
+    // 3. Fail-closed test: if nullg-lock.service fails/times out, inhibitor MUST remain held!
+    let fc_trace = TraceLog::default();
+    let mut fc = SleepGuardController::new(make_backend(fc_trace.clone(), false, Ok(false)), 5)
+        .expect("valid controller");
+    fc.arm_initial().expect("arm");
+    fc.handle_signal(LogindSignal::PrepareForSleep(true))
+        .expect("fail-closed hold returns Ok while keeping FD");
+    assert_eq!(fc.phase(), SleepGuardPhase::FailClosedHold);
+    assert!(
+        fc.holds_inhibitor(),
+        "CRITICAL: sleep inhibitor FD MUST NEVER be released when lock failed/timed out!"
+    );
+    assert!(!fc_trace.snapshot().iter().any(|s| s.starts_with("RELEASE:")));
+
+    // Resume from FailClosedHold cleanly releases stale FD and re-arms a fresh inhibitor!
+    fc.handle_signal(LogindSignal::PrepareForSleep(false))
+        .expect("recover on resume");
+    assert_eq!(fc.phase(), SleepGuardPhase::Armed);
+    assert!(fc.holds_inhibitor());
+
+    // 4. Session::Lock starts nullg-lock.service WITHOUT dropping the delay sleep inhibitor!
+    let lock_trace = TraceLog::default();
+    let mut sl = SleepGuardController::new(make_backend(lock_trace.clone(), false, Ok(true)), 10)
+        .expect("valid controller");
+    sl.arm_initial().expect("arm");
+    sl.handle_signal(LogindSignal::SessionLock)
+        .expect("session lock");
+    assert_eq!(sl.phase(), SleepGuardPhase::Armed);
+    assert!(sl.holds_inhibitor());
+    assert_eq!(lock_trace.snapshot(), vec!["ACQUIRE:1", "SD_READY", "START_LOCK:10"]);
 }

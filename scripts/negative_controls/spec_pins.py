@@ -42,6 +42,7 @@ FIXED_FILES = [
     "overlay/etc/greetd/config.toml",
     "overlay/usr/lib/systemd/system/greetd.service.d/10-nullg.conf",
     "overlay/usr/lib/systemd/user/nullg-lock.service",
+    "overlay/usr/lib/systemd/user/nullg-sleep-guard.service",
 ]
 
 GLOB_PATTERNS = [
