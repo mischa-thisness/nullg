@@ -7,10 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added (Action Menu — One-Click Persistent Reboot to macOS, `nullg-bar 0.1.0-2`; 0% Lean Churn)
-- **Action Menu `Reboot to macOS` & Pure-Rust Startup-Disk Helper (`crates/nullg-bar/src/{layout,linux_sys,macos_boot}.rs`, `crates/nullg-bar/src/bin/nullg-reboot-macos.rs`, `overlay/usr/share/polkit-1/{actions/org.nullg.reboot-macos.policy,rules.d/40-nullg-reboot-macos.rules}`, `packages/nullg-bar/PKGBUILD` `0.1.0-2`, `.github/workflows/repo-signing.yml`):**
+### Added (Action Menu — One-Click Persistent Reboot to macOS, `nullg-bar 0.1.0-3`; 0% Lean Churn)
+- **Action Menu `Reboot to macOS` & Pure-Rust Startup-Disk Helper (`crates/nullg-bar/src/{layout,linux_sys,macos_boot}.rs`, `crates/nullg-bar/src/bin/nullg-reboot-macos.rs`, `overlay/usr/share/polkit-1/{actions/org.nullg.reboot-macos.policy,rules.d/40-nullg-reboot-macos.rules}`, `packages/nullg-bar/PKGBUILD` `0.1.0-3`, `.github/workflows/repo-signing.yml`):**
   - Added a `Reboot to macOS` row right below `Reboot` in `nullg-bar`'s `∅` Action Menu (gated through Lean-4-verified `shell_policy_core::authorize_bar_action` under `ShellAction::RebootSystem` with `0%` Lean proof churn and all `31/31` `spec-pins.sha256` unchanged).
-  - Dispatches `/usr/bin/pkexec /usr/lib/nullg/nullg-reboot-macos` via `$NIRI_SOCKET` (`Action::Spawn`) so `nullg-bar.service` keeps `NoNewPrivileges=yes` intact while `niri` invokes `pkexec` under scoped polkit action `org.nullg.reboot-macos` (local active `wheel` seat only; zero `NOPASSWD` sudoers rules, zero shell scripts).
+  - Dispatches `/usr/lib/nullg/nullg-reboot-macos --elevate` via `$NIRI_SOCKET` (`Action::Spawn`), which keeps an unprivileged parent process alive synchronously while invoking `/usr/bin/pkexec /usr/lib/nullg/nullg-reboot-macos` (eliminating `pkexec`'s double-fork dead-parent race under `niri`, preserving `NoNewPrivileges=yes` on `nullg-bar.service`, zero `NOPASSWD` sudoers rules, and zero shell scripts).
   - Built `#![forbid(unsafe_code)]` `/usr/lib/nullg/nullg-reboot-macos` with deterministic macOS boot-volume resolution (`aurora-bless --list-volumes`, supporting both `"Macintosh*"` and custom volume names like `"m-book HD"` while failing closed on ambiguity), persistent default switching (`--set-boot=<name> -y`), stale `--clear-next` cleanup, `--get-boot` read-back verification before `/usr/bin/systemctl reboot`, and `--dry-run` testing.
 
 ### Added (Step 4.10 — Lean-4-Verified Adaptable Top Action Bar `nullg-bar` & Boot-to-Antigravity `niri` UX)

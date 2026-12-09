@@ -3,7 +3,7 @@
 
 pkgname=nullg-bar
 pkgver=0.1.0
-pkgrel=2
+pkgrel=3
 pkgdesc='NullG pure-Rust notch-aware adaptable Wayland top Action Bar governed by Lean-4-verified shell-policy-core'
 arch=('aarch64')
 url='https://github.com/mischa-thisness/nullg'

@@ -28,8 +28,34 @@ use std::process::{Command, Stdio};
 fn print_usage() {
     eprintln!("nullg-reboot-macos — NullG v3.2 Apple Silicon startup-disk switcher");
     eprintln!("Usage:");
-    eprintln!("  nullg-reboot-macos [--dry-run]");
+    eprintln!("  nullg-reboot-macos [--elevate] [--dry-run]");
     eprintln!("  nullg-reboot-macos --version");
+}
+
+/// Spawn `/usr/bin/pkexec /usr/lib/nullg/nullg-reboot-macos` and wait
+/// synchronously so `pkexec`'s parent PID (`getppid()`) remains alive through
+/// the entire polkit subject check (eliminating `niri` double-fork races).
+#[cfg(target_os = "linux")]
+fn run_elevated(dry_run: bool) -> Result<(), String> {
+    if std::env::var_os("PKEXEC_UID").is_some() {
+        return Err("--elevate cannot be invoked recursively under pkexec".to_string());
+    }
+    let mut cmd = Command::new("/usr/bin/pkexec");
+    cmd.arg("/usr/lib/nullg/nullg-reboot-macos");
+    if dry_run {
+        cmd.arg("--dry-run");
+    }
+    cmd.stdin(Stdio::null());
+    let status = cmd
+        .status()
+        .map_err(|e| format!("failed to execute /usr/bin/pkexec: {e}"))?;
+    if !status.success() {
+        return Err(format!(
+            "/usr/bin/pkexec /usr/lib/nullg/nullg-reboot-macos failed (exit {:?})",
+            status.code()
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -154,6 +180,7 @@ fn run_reboot_macos(dry_run: bool) -> Result<(), String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut dry_run = false;
+    let mut elevate = false;
 
     for arg in &args {
         match arg.as_str() {
@@ -168,6 +195,9 @@ fn main() -> ExitCode {
             "--dry-run" => {
                 dry_run = true;
             }
+            "--elevate" => {
+                elevate = true;
+            }
             other => {
                 eprintln!("nullg-reboot-macos: rejected unexpected argument '{other}'");
                 print_usage();
@@ -178,7 +208,12 @@ fn main() -> ExitCode {
 
     #[cfg(target_os = "linux")]
     {
-        match run_reboot_macos(dry_run) {
+        let res = if elevate {
+            run_elevated(dry_run)
+        } else {
+            run_reboot_macos(dry_run)
+        };
+        match res {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("nullg-reboot-macos: {err}");
@@ -189,7 +224,7 @@ fn main() -> ExitCode {
 
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = dry_run;
+        let _ = (dry_run, elevate);
         eprintln!("nullg-reboot-macos is Linux-only");
         ExitCode::FAILURE
     }

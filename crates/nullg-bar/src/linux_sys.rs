@@ -502,7 +502,7 @@ fn execute_action(
             match reboot_target {
                 RebootTarget::Default => spawn_detached("systemctl", &["reboot"]),
                 RebootTarget::MacOs => {
-                    if !spawn_via_niri(&["/usr/bin/pkexec", "/usr/lib/nullg/nullg-reboot-macos"]) {
+                    if !spawn_via_niri(&["/usr/lib/nullg/nullg-reboot-macos", "--elevate"]) {
                         eprintln!(
                             "nullg-bar: failed to dispatch Reboot to macOS via niri IPC"
                         );
