@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (Burn-In Safe Security Hardening — `CNL-20261209-893E` Step 1.1)
+- **Aligned `SCM_RIGHTS` Control Buffers (`crates/nullg-login/src/linux_sys.rs`):** Replaced unaligned `[0u8; 256]` (`recv_wayland_chunk`) and `vec![0u8; cmsg_space]` (`send_with_fd`) control-message buffers (and unified `recv_dbus_chunk`) with a zero-`unsafe` `#[repr(C)]` `AlignedCmsgBuf<BYTES>` (`_align: [libc::cmsghdr; 0]`) guaranteeing `align_of::<libc::cmsghdr>()` on every target ABI, eliminating live `*mut libc::cmsghdr` alignment UB discovered during the `CNL-20261209-893E` runtime audit; added alignment and `UnixStream::pair()` `SCM_RIGHTS` round-trip unit tests (`0%` Lean proof churn, verified `0` clippy warnings on `aarch64-unknown-linux-gnu` and `22/22` Windows tests PASS).
+
+### Added (Governance & Deep Research Archive — `DR-20261209-2B02` & `CNL-20261209-893E`)
+- **NoCompiler Deep Research & Executive Council Verdict (`docs/research/DR-20261209-2B02_nocompiler_nullg_evaluation.md`, `docs/council/CNL-20261209-893E_reject_nocompiler_integration.md`, `docs/README.md`):** Published Grade A (`94%`) Deep Research Dossier `DR-20261209-2B02` and unanimous `7/7 REJECT` (`95%`) Executive Council Decision Record `CNL-20261209-893E` rejecting `NoCompiler` `v0.1.5` integration across Tiers 0–2, locking Two-Plane Total Quarantine (zero `sources.lock.json`/CI coupling), and charting post-`2026-12-20` TCB reallocation (bundled Lean `v4.36.0` `leanchecker-paranoid` + `con-ron`/`con-leche`, dominant OS TCB closures, and precision `Kani 0.68.0` harnesses over `CMSG_*` + pure wire/config parsers).
+
 ### Added (Step 4.9 — Lean-4-Verified Pure-Rust Sleep/Lid-Close Lock Guard, Live Deep Sleep `mem`, 18 GB `zram0` Stress & Hardware Audit)
 - **Lean 4 Verified Sleep/Lid-Close Lock Guard Core (`crates/auth-policy-core/src/lib.rs`, `lean/Generated/AuthPolicyCore.lean`, `lean/Proofs/AuthPolicyProofs.lean`, `lean/NullgVerify/{PolicyAudit,Main}.lean`, `spec-pins.sha256`):**
   - Added fail-closed `systemd-logind` sleep delay-inhibitor state machine (`SleepGuardPhase`, `SleepGuardEvent`, `SleepGuardAction`, `evaluate_sleep_guard`, `is_sleep_lock_timeout_valid`, `SLEEP_LOCK_TIMEOUT_MAX_SECS = 15`) to `#![no_std]` `#![forbid(unsafe_code)]` `crates/auth-policy-core`.

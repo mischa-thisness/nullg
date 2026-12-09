@@ -315,6 +315,32 @@ fn create_lock_shm_fd(
     Ok((OwnedFd::from(file), size_i32))
 }
 
+/// Stack control-message buffer guaranteed to satisfy `align_of::<libc::cmsghdr>()`
+/// on every target ABI, preventing misaligned `*mut libc::cmsghdr` dereferences in
+/// `CMSG_FIRSTHDR` / `CMSG_NXTHDR`.
+#[repr(C)]
+struct AlignedCmsgBuf<const BYTES: usize> {
+    _align: [libc::cmsghdr; 0],
+    bytes: [u8; BYTES],
+}
+
+impl<const BYTES: usize> AlignedCmsgBuf<BYTES> {
+    const fn zeroed() -> Self {
+        Self {
+            _align: [],
+            bytes: [0u8; BYTES],
+        }
+    }
+
+    fn as_mut_ptr(&mut self) -> *mut libc::c_void {
+        self.bytes.as_mut_ptr().cast::<libc::c_void>()
+    }
+
+    const fn len(&self) -> usize {
+        BYTES
+    }
+}
+
 /// Send a Wayland message with one `SCM_RIGHTS` file descriptor over an `AF_UNIX` socket.
 fn send_with_fd(stream: &UnixStream, data: &[u8], fd_to_send: RawFd) -> Result<(), String> {
     let iov = libc::iovec {
@@ -324,15 +350,21 @@ fn send_with_fd(stream: &UnixStream, data: &[u8], fd_to_send: RawFd) -> Result<(
 
     // SAFETY: `CMSG_SPACE` is a pure size calculation for one `RawFd`.
     let cmsg_space = unsafe { libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) } as usize;
-    let mut cmsg_buf = vec![0u8; cmsg_space];
+    let mut cmsg_buf = AlignedCmsgBuf::<64>::zeroed();
+    if cmsg_space > cmsg_buf.len() {
+        return Err(format!(
+            "CMSG_SPACE(RawFd) = {cmsg_space} exceeds aligned control buffer ({})",
+            cmsg_buf.len()
+        ));
+    }
 
-    // SAFETY: `msghdr` is zero-initialized POD and populated with valid pointers
-    // living for the duration of `sendmsg`.
+    // SAFETY: `msghdr` is zero-initialized POD and populated with valid, `cmsghdr`-aligned
+    // pointers living for the duration of `sendmsg`.
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
     msg.msg_iov = &iov as *const libc::iovec as *mut libc::iovec;
     msg.msg_iovlen = 1;
-    msg.msg_control = cmsg_buf.as_mut_ptr() as *mut libc::c_void;
-    msg.msg_controllen = cmsg_buf.len() as _;
+    msg.msg_control = cmsg_buf.as_mut_ptr();
+    msg.msg_controllen = cmsg_space as _;
 
     // SAFETY: `msg_control` has exact `CMSG_SPACE(sizeof(RawFd))` capacity.
     unsafe {
@@ -366,16 +398,16 @@ fn send_with_fd(stream: &UnixStream, data: &[u8], fd_to_send: RawFd) -> Result<(
 /// fds (e.g. `wl_keyboard::keymap` fd) so file descriptors never leak.
 fn recv_wayland_chunk(stream: &UnixStream, out: &mut Vec<u8>) -> Result<usize, String> {
     let mut data_buf = [0u8; 4096];
-    let mut cmsg_buf = [0u8; 256];
+    let mut cmsg_buf = AlignedCmsgBuf::<256>::zeroed();
     let mut iov = libc::iovec {
         iov_base: data_buf.as_mut_ptr() as *mut libc::c_void,
         iov_len: data_buf.len(),
     };
-    // SAFETY: POD `msghdr` initialized with stack buffers valid for `recvmsg`.
+    // SAFETY: POD `msghdr` initialized with `cmsghdr`-aligned stack buffers valid for `recvmsg`.
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
     msg.msg_iov = &mut iov;
     msg.msg_iovlen = 1;
-    msg.msg_control = cmsg_buf.as_mut_ptr() as *mut libc::c_void;
+    msg.msg_control = cmsg_buf.as_mut_ptr();
     msg.msg_controllen = cmsg_buf.len() as _;
 
     // SAFETY: `stream` is open; `msg` buffers are valid and writable.
@@ -911,19 +943,18 @@ fn recv_dbus_chunk(
     out_fds: &mut VecDeque<OwnedFd>,
 ) -> Result<usize, String> {
     let mut data_buf = [0u8; 4096];
-    let mut cmsg_buf = [0usize; 32];
-    let cmsg_bytes = std::mem::size_of_val(&cmsg_buf);
+    let mut cmsg_buf = AlignedCmsgBuf::<256>::zeroed();
     let mut iov = libc::iovec {
         iov_base: data_buf.as_mut_ptr() as *mut libc::c_void,
         iov_len: data_buf.len(),
     };
     let (n, msg) = loop {
-        // SAFETY: POD `msghdr` initialized with aligned stack buffers valid for `recvmsg`.
+        // SAFETY: POD `msghdr` initialized with `cmsghdr`-aligned stack buffers valid for `recvmsg`.
         let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
         msg.msg_iov = &mut iov;
         msg.msg_iovlen = 1;
-        msg.msg_control = cmsg_buf.as_mut_ptr() as *mut libc::c_void;
-        msg.msg_controllen = cmsg_bytes as _;
+        msg.msg_control = cmsg_buf.as_mut_ptr();
+        msg.msg_controllen = cmsg_buf.len() as _;
 
         // SAFETY: `stream` is open; `msg` buffers are valid and writable.
         let n = unsafe { libc::recvmsg(stream.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC) };
@@ -1187,5 +1218,38 @@ impl SleepGuardBackend for LinuxDbusSleepGuardBackend {
 
     fn on_ready(&mut self) {
         sd_notify_ready();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aligned_cmsg_buf_satisfies_cmsghdr_alignment_and_capacity() {
+        let req_align = std::mem::align_of::<libc::cmsghdr>();
+        assert!(std::mem::align_of::<AlignedCmsgBuf<64>>() >= req_align);
+        assert!(std::mem::align_of::<AlignedCmsgBuf<256>>() >= req_align);
+
+        let mut tx = AlignedCmsgBuf::<64>::zeroed();
+        let mut rx = AlignedCmsgBuf::<256>::zeroed();
+        assert_eq!((tx.as_mut_ptr() as usize) % req_align, 0);
+        assert_eq!((rx.as_mut_ptr() as usize) % req_align, 0);
+
+        // SAFETY: `CMSG_SPACE` is a pure size calculation for one `RawFd`.
+        let cmsg_space = unsafe { libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) } as usize;
+        assert!(cmsg_space <= tx.len());
+    }
+
+    #[test]
+    fn send_with_fd_and_recv_wayland_chunk_roundtrip_aligned() {
+        let (tx, rx) = UnixStream::pair().expect("UnixStream::pair");
+        let (payload_a, _payload_b) = UnixStream::pair().expect("fd pair");
+        send_with_fd(&tx, b"nullg-cmsg", payload_a.as_raw_fd()).expect("send_with_fd");
+
+        let mut received = Vec::new();
+        let n = recv_wayland_chunk(&rx, &mut received).expect("recv_wayland_chunk");
+        assert_eq!(n, b"nullg-cmsg".len());
+        assert_eq!(received, b"nullg-cmsg");
     }
 }

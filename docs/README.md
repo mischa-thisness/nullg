@@ -12,6 +12,7 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 | :--- | :--- | :---: | :--- |
 | `CNL-20261207-A518` (2026-12-06) | `PIVOT` (93%) | 6/7 | [Pivot NullG v3.1 to Gated, Hardened v3.2 Baseline](COUNCIL_AUDIT_CNL-20261207-A518.md) |
 | `CNL-20261207-3370` (2026-12-07) | `APPROVE_WITH_GATES` (92%) | 7/7 | [Lock Zero-Churn `physproof-system` Phase 1; Defer `nullg-vane` H16/H17 Search](council/CNL-20261207-3370_phase1_physproof_nullg_tacit.md) |
+| `CNL-20261209-893E` (2026-12-08) | `REJECT` (95%) | 7/7 | [Reject `nullg-NoCompiler` Integration; Quarantine Mirror & Reallocate TCB Verification](council/CNL-20261209-893E_reject_nocompiler_integration.md) |
 
 ---
 
@@ -20,6 +21,7 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 | ID / Date | Grade · Conf | Primary Ratio | Document |
 | :--- | :---: | :---: | :--- |
 | `DR-20261206-TACIT` (2026-12-07) | `A` · 91% | 95% | [Tacit Research Kernel-Checked Machine-Code Optimization: Applicability to PhysProof & NullG](research/DR-20261206-TACIT_tacit_research_physproof_nullg.md) |
+| `DR-20261209-2B02` (2026-12-08) | `A` · 94% | 96.4% | [Integrating `nullg-NoCompiler` (`v0.1.5`) with NullG: AArch64, TCB, Toolchain & Governance](research/DR-20261209-2B02_nocompiler_nullg_evaluation.md) |
 
 ---
 
