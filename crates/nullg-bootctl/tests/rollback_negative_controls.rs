@@ -1395,4 +1395,76 @@ fn esp_baseline_growth_recovery_gc_and_proactive_pre_pacman_gc_preserve_30pct_fl
     assert_eq!(st_final.generations.len(), 2);
 }
 
+#[test]
+fn cross_kernel_trial_pins_default_entry_to_lockstep_ro_rollback_and_restores_rw_on_confirm_or_rollback() {
+    let tmp = TempDir::new("cross-kernel-ro-default");
+    let esp = tmp.path().join("esp");
+    let boot = tmp.path().join("boot");
+    seed_confirmed_g1_esp(&esp, true);
+    let (k_src, i_src) = write_source_artifacts(&boot, "cross-k");
+
+    let ops = MockSystemOps::j516s_511mib();
+    ops.set_running_kernel("7.3.0-1-56-ARCH");
+    let mgr = BootManager::new(&esp, ops);
+
+    // 1. Same-kernel trial keeps default_entry: 1 (Confirmed RW) and timeout: 5.
+    let s_same = mgr
+        .stage(&StageRequest {
+            pkgbase: "linux-aurora".to_owned(),
+            kernel_release: "7.3.0-1-56-ARCH".to_owned(),
+            protocol: ManifestProtocol::Linux,
+            kernel_src: Some(k_src.clone()),
+            initramfs_src: Some(i_src.clone()),
+            uki_src: None,
+            root_uuid: "11111111-2222-3333-4444-555555555555".to_owned(),
+            snapper_id: 2,
+            root_ro: false,
+            extra_cmdline: String::new(),
+            title_override: None,
+        })
+        .expect("same-kernel stage succeeds");
+    assert_eq!(s_same.default_generation_id, 1);
+    let conf_same = fs::read_to_string(esp.join("limine.conf")).unwrap();
+    assert!(conf_same.contains("timeout: 5\n"), "default timeout should be 5s");
+    assert!(
+        conf_same.contains("default_entry: 1\n"),
+        "same-kernel trial keeps default_entry: 1 (Confirmed RW)"
+    );
+    mgr.confirm(Some(s_same.staged_generation_id)).unwrap();
+
+    // 2. Cross-kernel upgrade trial (7.3.0-1-56-ARCH -> 7.3.0-1-57-ARCH) MUST pin
+    //    default_entry to 2 (the confirmed generation's immutable lockstep RO Rollback Snap)
+    //    so a halted/failed trial kernel falls back with matching kernel modules (TB4/Wi-Fi/HID).
+    let s_cross = mgr
+        .stage(&StageRequest {
+            pkgbase: "linux-aurora".to_owned(),
+            kernel_release: "7.3.0-1-57-ARCH".to_owned(),
+            protocol: ManifestProtocol::Linux,
+            kernel_src: Some(k_src),
+            initramfs_src: Some(i_src),
+            uki_src: None,
+            root_uuid: "11111111-2222-3333-4444-555555555555".to_owned(),
+            snapper_id: 3,
+            root_ro: false,
+            extra_cmdline: String::new(),
+            title_override: None,
+        })
+        .expect("cross-kernel stage succeeds");
+    assert_eq!(s_cross.default_generation_id, 2);
+    let conf_cross = fs::read_to_string(esp.join("limine.conf")).unwrap();
+    assert!(
+        conf_cross.contains("default_entry: 2\n"),
+        "cross-kernel trial must pin default_entry to entry 2 (lockstep RO Rollback Snap); got:\n{conf_cross}"
+    );
+    assert!(conf_cross.contains("/NullG Gen 0002 RO Rollback Snap 2\n"));
+
+    // 3. Rolling back the failed cross-kernel trial restores default_entry: 1 (Confirmed RW).
+    mgr.rollback().expect("rollback clears failed cross-kernel trial");
+    let conf_after_rb = fs::read_to_string(esp.join("limine.conf")).unwrap();
+    assert!(
+        conf_after_rb.contains("default_entry: 1\n"),
+        "rollback must restore default_entry: 1 (Confirmed RW); got:\n{conf_after_rb}"
+    );
+}
+
 

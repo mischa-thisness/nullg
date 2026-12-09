@@ -20,7 +20,7 @@ use boot_policy_core::{limine_default_gen, BootSystemState, RootTarget};
 /// Options controlling rendered `ESP/limine.conf` metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimineRenderOptions {
-    /// Limine menu timeout in seconds (default: `3`).
+    /// Limine menu timeout in seconds (default: `5`).
     pub timeout_secs: u32,
     /// Optional per-entry extra kernel cmdline tokens keyed by `generation_id`.
     pub extra_cmdline_by_gen: Vec<(u32, String)>,
@@ -29,7 +29,7 @@ pub struct LimineRenderOptions {
 impl Default for LimineRenderOptions {
     fn default() -> Self {
         Self {
-            timeout_secs: 3,
+            timeout_secs: 5,
             extra_cmdline_by_gen: Vec::new(),
         }
     }
@@ -191,9 +191,11 @@ pub fn render_limine_conf(
             ))
         })?;
 
-    // Order entries deterministically: default confirmed gen FIRST (index 1),
-    // then pending trial (if present), then older confirmed slots descending.
+    // Order entries deterministically: default confirmed gen FIRST (entry 1, with
+    // companion RO Rollback at entry 2 when `!root_ro && snapper_id > 0`), then
+    // pending trial (if present), then older confirmed slots descending.
     let mut ordered: Vec<&GenerationManifest> = vec![default_manifest];
+    let mut cross_kernel_trial = false;
     if policy.pending_trial_gen != 0 {
         let trial_manifest = manifests
             .iter()
@@ -204,8 +206,27 @@ pub fn render_limine_conf(
                     policy.pending_trial_gen
                 ))
             })?;
+        cross_kernel_trial = trial_manifest.kernel_release != default_manifest.kernel_release;
         ordered.push(trial_manifest);
     }
+
+    // When a pending trial upgrades the kernel release (`trial.kernel_release !=
+    // confirmed.kernel_release`), `pacman -Syu` has already replaced RW `subvol=root`'s
+    // `/usr/lib/modules/<old>` with `<new>`. Pin `default_entry` to entry 2 (the
+    // confirmed generation's immutable lockstep RO Rollback Snap + `btrfs-overlayfs`)
+    // so if the new kernel trial fails/halts, the automatic fallback boots with
+    // lockstep modules (TB4, Wi-Fi, USB HID, niri) instead of a kernel/module mismatch.
+    // Once confirmed or rolled back (`pending_trial_gen == 0`), `default_entry`
+    // immediately returns to entry 1 (`Confirmed RW`).
+    let default_entry_index = if cross_kernel_trial
+        && default_manifest.protocol == ManifestProtocol::Linux
+        && !default_manifest.root_ro
+        && default_manifest.snapper_id > 0
+    {
+        2
+    } else {
+        1
+    };
 
     let mut others: Vec<&GenerationManifest> = manifests
         .iter()
@@ -220,7 +241,7 @@ pub fn render_limine_conf(
     out.push_str("# Generated deterministically by nullg-bootctl (NullG v3.2)\n");
     out.push_str("# Inherits Aura/U-Boot runtime devicetree; default_entry pinned to confirmed generation.\n");
     out.push_str(&format!("timeout: {}\n", opts.timeout_secs));
-    out.push_str("default_entry: 1\n");
+    out.push_str(&format!("default_entry: {default_entry_index}\n"));
     out.push_str("remember_last_entry: no\n");
 
     let mut entry_table = Vec::with_capacity(ordered.len());
@@ -323,7 +344,7 @@ pub fn render_limine_conf(
 
     Ok(RenderedLimineConfig {
         content: out,
-        default_entry_index: 1,
+        default_entry_index,
         default_generation_id: default_gen,
         entries: entry_table,
     })

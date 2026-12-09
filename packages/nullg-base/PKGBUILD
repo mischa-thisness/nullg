@@ -3,7 +3,7 @@
 
 pkgname=nullg-base
 pkgver=0.1.0
-pkgrel=3
+pkgrel=4
 pkgdesc='NullG base policy bundle: net-policy-core firewall, zero-NOPASSWD sudoers, btrfs-overlayfs initrd hook, zram/oomd, and niri hardening'
 arch=('aarch64')
 url='https://github.com/mischa-thisness/nullg'

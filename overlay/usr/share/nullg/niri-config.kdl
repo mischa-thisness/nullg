@@ -16,6 +16,13 @@ output "eDP-1" {
     focus-at-startup
 }
 
+// External HDMI 2.1 (e.g. external monitor or NanoKVM capture once upstream
+// linux-aurora >= 7.3.0.aurora1-58 / PR #5136 exposes card1-HDMI-A-1 on T6030).
+// Ignored cleanly when disconnected; auto-negotiates sink preferred EDID mode.
+output "HDMI-A-1" {
+    scale 1
+}
+
 // Pure Wayland invariant: never create X11 sockets or set DISPLAY.
 xwayland-satellite {
     off
