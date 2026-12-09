@@ -1,0 +1,22 @@
+# NullG v3.2 — Lean-verified pure-Rust adaptable top Action Bar
+# Install path: /usr/lib/systemd/user/nullg-bar.service
+# Governance: CNL-20261207-A518 + NullgVerify --check-bar-service
+
+[Unit]
+Description=NullG Adaptable Top Action Bar (zwlr_layer_shell_v1)
+Documentation=https://github.com/mischa-thisness/nullg
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/nullg-bar --require-oom-protect
+OOMScoreAdjust=-500
+ManagedOOMPreference=omit
+Restart=always
+RestartSec=2s
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=graphical-session.target

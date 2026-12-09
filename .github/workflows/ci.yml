@@ -29,7 +29,7 @@ jobs:
         run: cargo test --workspace
       - name: Run clippy with -D warnings (preserving Charon-extracted match style in boot-policy-core)
         run: |
-          cargo clippy --no-deps --all-targets -p auth-policy-core -p net-policy-core -p nullg-bootctl -p nullg-login -p nullg-opbroker -p nullg-confinement -p nullg-firewall -- -D warnings
+          cargo clippy --no-deps --all-targets -p auth-policy-core -p net-policy-core -p shell-policy-core -p nullg-bootctl -p nullg-login -p nullg-bar -p nullg-opbroker -p nullg-confinement -p nullg-firewall -- -D warnings
           cargo clippy --no-deps --all-targets -p boot-policy-core -- -D warnings -A clippy::question_mark -A clippy::needless_bool -A clippy::redundant_pattern_matching
 
   lean-proofs-and-verify:
@@ -77,6 +77,8 @@ jobs:
           lake exe nullg-verify --check-greetd-dropin ../overlay/usr/lib/systemd/system/greetd.service.d/10-nullg.conf
           lake exe nullg-verify --check-lock-service ../overlay/usr/lib/systemd/user/nullg-lock.service
           lake exe nullg-verify --check-sleep-guard ../overlay/usr/lib/systemd/user/nullg-sleep-guard.service
+          lake exe nullg-verify --check-niri-config ../overlay/usr/share/nullg/niri-config.kdl
+          lake exe nullg-verify --check-bar-service ../overlay/usr/lib/systemd/user/nullg-bar.service
           lake exe nullg-verify --check-catalog ../catalogs/nullg-v0.1.schema5.json
           lake exe nullg-verify --check-spec-pins ../spec-pins.sha256 --root ..
       - name: Cross-check spec-pins.sha256 via Python verifier

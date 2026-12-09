@@ -16,6 +16,8 @@ Usage:
   nullg-verify --check-greetd-dropin <file>
   nullg-verify --check-lock-service <file>
   nullg-verify --check-sleep-guard <file>
+  nullg-verify --check-niri-config <file>
+  nullg-verify --check-bar-service <file>
   nullg-verify --check-catalog <schema5-json-file>
   nullg-verify --check-spec-pins <pins-file> --root <repo-root>
   nullg-verify --self-test
@@ -152,6 +154,8 @@ private def printUsage : IO Unit := do
   IO.eprintln "  nullg-verify --check-greetd-dropin <file>"
   IO.eprintln "  nullg-verify --check-lock-service <file>"
   IO.eprintln "  nullg-verify --check-sleep-guard <file>"
+  IO.eprintln "  nullg-verify --check-niri-config <file>"
+  IO.eprintln "  nullg-verify --check-bar-service <file>"
   IO.eprintln "  nullg-verify --check-catalog <schema5-json-file>"
   IO.eprintln "  nullg-verify --check-spec-pins <pins-file> --root <repo-root>"
   IO.eprintln "  nullg-verify --self-test"
@@ -233,6 +237,18 @@ private def runSelfTest : IO UInt32 := do
   let badSleepGuardShell := "[Service]\nType=notify\nExecStart=/bin/sh -c swayidle\nOOMScoreAdjust=-900\nManagedOOMPreference=omit\nRestart=always\nNoNewPrivileges=yes\n[Install]\nWantedBy=graphical-session.target\n"
   ok := (← assertCase "sleep-guard service accepts pure-Rust notify + OOMScoreAdjust=-900 + ManagedOOMPreference=omit" (checkSleepGuardServiceContent goodSleepGuard)) && ok
   ok := (← assertCase "sleep-guard service rejects shell/swayidle wrappers" (!checkSleepGuardServiceContent badSleepGuardShell)) && ok
+
+  let goodNiri := "xwayland-satellite {\noff\n}\nspawn-at-startup \"antigravity\" \"--ozone-platform=wayland\" \"--password-store=gnome-libsecret\"\nopen-maximized-to-edges true\nfocus-ring {\noff\n}\nborder {\non\n}\n"
+  let badNiriNoSandbox := goodNiri ++ "\nspawn \"chromium\" \"--no-sandbox\"\n"
+  let badNiriClip := goodNiri ++ "\nspawn-at-startup \"wl-paste\" \"--watch\" \"cliphist\" \"store\"\n"
+  ok := (← assertCase "niri config accepts Boot-to-Antigravity pure-Wayland maximized-to-edges policy" (checkNiriConfigContent goodNiri)) && ok
+  ok := (← assertCase "niri config rejects --no-sandbox flag" (!checkNiriConfigContent badNiriNoSandbox)) && ok
+  ok := (← assertCase "niri config rejects ambient clipboard daemon (wl-paste/cliphist)" (!checkNiriConfigContent badNiriClip)) && ok
+
+  let goodBarSvc := "[Service]\nType=notify\nExecStart=/usr/bin/nullg-bar --require-oom-protect\nOOMScoreAdjust=-500\nManagedOOMPreference=omit\nRestart=always\nNoNewPrivileges=yes\n[Install]\nWantedBy=graphical-session.target\n"
+  let badBarSvc := "[Service]\nType=notify\nExecStart=/usr/bin/waybar\nOOMScoreAdjust=-500\nManagedOOMPreference=omit\nRestart=always\nNoNewPrivileges=yes\n[Install]\nWantedBy=graphical-session.target\n"
+  ok := (← assertCase "bar service accepts pure-Rust nullg-bar + OOMScoreAdjust=-500 + NoNewPrivileges" (checkBarServiceContent goodBarSvc)) && ok
+  ok := (← assertCase "bar service rejects waybar/shell wrappers" (!checkBarServiceContent badBarSvc)) && ok
 
   let shaEmpty := sha256StringHex ""
   let shaAbc := sha256StringHex "abc"
@@ -360,6 +376,22 @@ def main (args : List String) : IO UInt32 := do
       return 0
     else
       IO.eprintln s!"FAIL: sleep-guard service '{path}' violates NullG fail-closed sleep-guard service contract"
+      return 1
+  | ["--check-niri-config", path] =>
+    let content ← IO.FS.readFile path
+    if checkNiriConfigContent content then
+      IO.println s!"PASS: niri config '{path}' enforces pure-Wayland Boot-to-Antigravity maximized-to-edges UX"
+      return 0
+    else
+      IO.eprintln s!"FAIL: niri config '{path}' violates NullG desktop security/UX contract"
+      return 1
+  | ["--check-bar-service", path] =>
+    let content ← IO.FS.readFile path
+    if checkBarServiceContent content then
+      IO.println s!"PASS: bar service '{path}' enforces pure-Rust Type=notify, OOMScoreAdjust=-500, NoNewPrivileges=yes"
+      return 0
+    else
+      IO.eprintln s!"FAIL: bar service '{path}' violates NullG Action Bar service contract"
       return 1
   | ["--check-catalog", path] =>
     let content ← IO.FS.readFile path

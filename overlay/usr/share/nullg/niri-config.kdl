@@ -1,14 +1,17 @@
-// NullG Aurora v3.2 — Gate 0A Minimal Stock niri Configuration
+// NullG Aurora v3.2 — Stock niri Daily-Driver Configuration (Boot-to-Antigravity)
 // Target hardware: Mac15,7 (j516s, 16" MacBook Pro M3 Pro, G15S, 18 GB RAM)
-// Governance: Executive Council CNL-20261207-A518 (Gate 0A 48h Positive Control)
+// Governance: Executive Council CNL-20261207-A518 + NullgVerify --check-niri-config
 //
 // Install path: ~/.config/niri/config.kdl
 // Notes:
 //   - Locks internal eDP-1 to native 3456x2234@120.000 Hz with exact integer scale 2.
 //   - Disables xwayland-satellite completely (zero X11 socket, zero DISPLAY).
 //   - Launches zero ambient clipboard managers (no ext_data_control_v1 / wlr_data_control).
-//   - Uses native 16K pages and Wayland Ozone flags for Antigravity and Chromium
-//     (zero --no-sandbox, zero userpages 4k wrapping).
+//   - Auto-starts Antigravity on boot (native 16K pages, Wayland Ozone, oo7 libsecret,
+//     zero --no-sandbox, zero userpages 4k wrapping), maximized edge-to-edge below
+//     the top NullG Action Bar (`nullg-bar`, 37 logical px notch band).
+//   - Disables the bright cyan focus ring; renders a whisper-thin 1 px dark hairline
+//     border only when tiled (hidden on single maximized-to-edges windows).
 
 output "eDP-1" {
     mode "3456x2234@120.000"
@@ -34,7 +37,18 @@ hotkey-overlay {
     skip-at-startup
 }
 
-screenshot-path "~/Pictures/Screenshots/gate0a-%Y%m%d-%H%M%S.png"
+screenshot-path "~/Pictures/Screenshots/nullg-%Y%m%d-%H%M%S.png"
+
+// Boot-to-Antigravity: auto-start Antigravity on session launch (Wayland Ozone + oo7).
+spawn-at-startup "antigravity" "--ozone-platform=wayland" "--enable-features=UseOzonePlatform,WaylandWindowDecorations" "--password-store=gnome-libsecret"
+
+// Disable top-left hot-corner overview trigger so clicking the ∅ Action Bar menu
+// never collides with niri's overview gesture (use Mod+O for overview if desired).
+gestures {
+    hot-corners {
+        off
+    }
+}
 
 input {
     keyboard {
@@ -51,7 +65,7 @@ input {
 }
 
 layout {
-    gaps 6
+    gaps 0
     center-focused-column "never"
 
     preset-column-widths {
@@ -64,24 +78,34 @@ layout {
         proportion 0.5
     }
 
+    // Zero bright focus ring; use a whisper-thin dark 1 px hairline when tiling
+    // multiple windows (suppressed cleanly on maximized-to-edges single windows).
     focus-ring {
-        width 2
-        active-color "#00e5ff"
-        inactive-color "#33333d"
+        off
     }
 
     border {
-        off
+        on
+        width 1
+        active-color "#262b36"
+        inactive-color "#14171f"
     }
 }
 
+// Antigravity pops right up edge-to-edge below the top Action Bar (respecting
+// zwlr_layer_shell_v1 exclusive zone) with zero outer gap or bright border.
+window-rule {
+    match app-id=r#"^(antigravity|Antigravity)$"#
+    open-maximized-to-edges true
+}
+
 animations {
-    // Keep animations lightweight during Gate 0A 120Hz frame-pacing verification.
+    // Keep animations lightweight for crisp 120Hz frame pacing.
     slowdown 0.5
 }
 
 binds {
-    // Gate 0A core application launches (native 16K, pure Wayland Ozone, zero --no-sandbox)
+    // Core application launches (native 16K, pure Wayland Ozone, zero --no-sandbox)
     Mod+T hotkey-overlay-title="Terminal (Alacritty)" {
         spawn "alacritty"
     }
@@ -92,9 +116,15 @@ binds {
         spawn "chromium" "--ozone-platform=wayland" "--enable-features=UseOzonePlatform,WaylandWindowDecorations" "--password-store=gnome-libsecret"
     }
 
+    // Session lock (fail-closed ext_session_lock_v1)
+    Mod+Escape repeat=false hotkey-overlay-title="Lock Screen (NullG)" {
+        spawn "nullg-login" "lock" "--require-oom-protect"
+    }
+
     // Window & column controls
     Mod+Q repeat=false { close-window; }
-    Mod+F { maximize-column; }
+    Mod+F { maximize-window-to-edges; }
+    Mod+M { maximize-column; }
     Mod+Shift+F { fullscreen-window; }
     Mod+R { switch-preset-column-width; }
     Mod+C { center-column; }

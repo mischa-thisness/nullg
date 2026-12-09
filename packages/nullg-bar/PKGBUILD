@@ -1,0 +1,52 @@
+# Maintainer: Mischa <360525990+mischa-thisness@users.noreply.github.com>
+# NullG v3.2 — Pure-Rust Adaptable Top Action Bar (zwlr_layer_shell_v1)
+
+pkgname=nullg-bar
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='NullG pure-Rust notch-aware adaptable Wayland top Action Bar governed by Lean-4-verified shell-policy-core'
+arch=('aarch64')
+url='https://github.com/mischa-thisness/nullg'
+license=('MIT')
+depends=('glibc' 'niri' 'wireplumber' 'iw')
+makedepends=()
+install=nullg-bar.install
+options=('!debug' '!strip')
+source=()
+sha256sums=()
+
+_nullg_root() {
+  printf '%s' "${NULLG_SOURCE_ROOT:-$(cd "$startdir/../.." && pwd)}"
+}
+
+build() {
+  if [[ -n "${NULLG_PREBUILT_DIR:-}" ]]; then
+    [[ -x "${NULLG_PREBUILT_DIR}/nullg-bar" ]] || {
+      echo "missing prebuilt binary: ${NULLG_PREBUILT_DIR}/nullg-bar" >&2
+      return 1
+    }
+    return 0
+  fi
+  local root
+  root="$(_nullg_root)"
+  cd "$root"
+  export CARGO_TARGET_DIR="${srcdir}/target"
+  cargo build --release --locked -p nullg-bar
+}
+
+package() {
+  local root bin
+  root="$(_nullg_root)"
+  if [[ -n "${NULLG_PREBUILT_DIR:-}" ]]; then
+    bin="${NULLG_PREBUILT_DIR}/nullg-bar"
+  else
+    bin="${srcdir}/target/release/nullg-bar"
+  fi
+
+  install -Dm0755 "$bin" "$pkgdir/usr/bin/nullg-bar"
+  install -Dm0644 "$root/overlay/usr/lib/systemd/user/nullg-bar.service" \
+    "$pkgdir/usr/lib/systemd/user/nullg-bar.service"
+  install -Dm0644 "$root/overlay/usr/share/nullg/bar.toml" \
+    "$pkgdir/usr/share/nullg/bar.toml"
+  install -Dm0644 "$root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

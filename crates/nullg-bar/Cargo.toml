@@ -1,0 +1,20 @@
+[package]
+name = "nullg-bar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Pure-Rust, notch-aware, adaptable Wayland zwlr_layer_shell_v1 top Action Bar governed by Lean-4-verified shell-policy-core for NullG v3.2"
+
+[[bin]]
+name = "nullg-bar"
+path = "src/main.rs"
+
+[dependencies]
+ab_glyph = "0.2"
+serde_json = "1"
+shell-policy-core = { path = "../shell-policy-core" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

@@ -25,9 +25,11 @@ DEFAULT_MODULES = [
     "Generated.AuthPolicyCore",
     "Generated.BootPolicyCore",
     "Generated.NetPolicyCore",
+    "Generated.ShellPolicyCore",
     "Proofs.AuthPolicyProofs",
     "Proofs.BootPolicyProofs",
     "Proofs.NetPolicyProofs",
+    "Proofs.ShellPolicyProofs",
     "NullgVerify.PolicyAudit",
 ]
 

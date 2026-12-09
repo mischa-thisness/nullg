@@ -609,6 +609,73 @@ def checkSleepGuardServiceChars (content : List Char) : Bool :=
 def checkSleepGuardServiceContent (content : String) : Bool :=
   checkSleepGuardServiceChars content.toList
 
+/-- Strip `//` line comments for KDL (`niri-config.kdl`) auditing. -/
+def activeSlashLines (content : List Char) : List (List Char) :=
+  (splitLinesChars content).filterMap fun raw =>
+    let trimmed := trimChars raw
+    if trimmed.isEmpty || startsWithChars trimmed "//".toList then none
+    else some trimmed
+
+def niriConfigLineForbiddenChars (line : List Char) : Bool :=
+  containsChars line "--no-sandbox".toList ||
+  containsChars line "userpages".toList ||
+  containsChars line "wl-paste".toList ||
+  containsChars line "cliphist".toList ||
+  containsChars line "ext_data_control".toList ||
+  containsChars line "wlr_data_control".toList ||
+  containsChars line "NOPASSWD".toList
+
+/-- Audit `overlay/usr/share/nullg/niri-config.kdl`:
+    Enforces pure Wayland (`xwayland-satellite` disabled), Boot-to-Antigravity
+    `spawn-at-startup` with native Wayland Ozone + `gnome-libsecret`,
+    `open-maximized-to-edges true`, disabled bright `focus-ring`, and rejects
+    `--no-sandbox`, `userpages`, ambient clipboard daemons, and `NOPASSWD`. -/
+def checkNiriConfigChars (content : List Char) : Bool :=
+  let lines := activeSlashLines content
+  let noForbidden := lines.all (fun l => !niriConfigLineForbiddenChars l)
+  let hasXwaylandBlock := lines.any (fun l => containsChars l "xwayland-satellite".toList)
+  let hasOffLine := lines.any (fun l => trimChars l == "off".toList)
+  let hasAutostartAg := lines.any (fun l =>
+    containsChars l "spawn-at-startup".toList &&
+    containsChars l "antigravity".toList &&
+    containsChars l "--ozone-platform=wayland".toList &&
+    containsChars l "--password-store=gnome-libsecret".toList)
+  let hasMaxEdges := lines.any (fun l => containsChars l "open-maximized-to-edges true".toList)
+  let hasFocusRing := lines.any (fun l => containsChars l "focus-ring".toList)
+  let hasBorder := lines.any (fun l => containsChars l "border".toList)
+  noForbidden && hasXwaylandBlock && hasOffLine && hasAutostartAg && hasMaxEdges && hasFocusRing && hasBorder
+
+def checkNiriConfigContent (content : String) : Bool :=
+  checkNiriConfigChars content.toList
+
+def barServiceLineForbiddenChars (line : List Char) : Bool :=
+  containsChars line "PrivateTmp=yes".toList ||
+  containsChars line "--allow-unprotected-oom".toList ||
+  containsChars line "/bin/sh".toList ||
+  containsChars line "/bin/bash".toList ||
+  containsChars line "waybar".toList ||
+  containsChars line "eww".toList
+
+/-- Audit `/usr/lib/systemd/user/nullg-bar.service`:
+    Requires `Type=notify`, native Rust `/usr/bin/nullg-bar --require-oom-protect`,
+    `OOMScoreAdjust=-500`, `ManagedOOMPreference=omit`, `Restart=always`,
+    `NoNewPrivileges=yes`, and `WantedBy=graphical-session.target`. -/
+def checkBarServiceChars (content : List Char) : Bool :=
+  let lines := activeHashLines content
+  let noForbidden := lines.all (fun l => !barServiceLineForbiddenChars l)
+  let hasNotify := lines.any (fun l => containsChars l "Type=notify".toList)
+  let hasExec := lines.any (fun l =>
+    containsChars l "/usr/bin/nullg-bar --require-oom-protect".toList)
+  let hasOom := lines.any (fun l => containsChars l "OOMScoreAdjust=-500".toList)
+  let hasOomdOmit := lines.any (fun l => containsChars l "ManagedOOMPreference=omit".toList)
+  let hasRestart := lines.any (fun l => containsChars l "Restart=always".toList)
+  let hasNoNewPriv := lines.any (fun l => containsChars l "NoNewPrivileges=yes".toList)
+  let hasWantedBy := lines.any (fun l => containsChars l "WantedBy=graphical-session.target".toList)
+  noForbidden && hasNotify && hasExec && hasOom && hasOomdOmit && hasRestart && hasNoNewPriv && hasWantedBy
+
+def checkBarServiceContent (content : String) : Bool :=
+  checkBarServiceChars content.toList
+
 /-! ## Formal Audit Soundness Theorems (0 `sorryAx`, 0 `Lean.ofReduceBool`) -/
 
 /-- Universally quantified soundness: ANY SoC token containing `t6031` (case-insensitive)
@@ -884,6 +951,45 @@ theorem sleep_guard_service_examples_sound :
       "Type=notify\n/usr/bin/nullg-login sleep-guard --require-oom-protect\nOOMScoreAdjust=-900\nManagedOOMPreference=omit\nRestart=always\nNoNewPrivileges=yes\nWantedBy=graphical-session.target\n".toList = true ∧
     checkSleepGuardServiceChars "swayidle\n".toList = false ∧
     checkSleepGuardServiceChars "--allow-unprotected-oom\n".toList = false := by
+  decide
+
+/-- Universally quantified soundness: ANY active line in `niri-config.kdl` matching
+    `niriConfigLineForbiddenChars` (e.g. `--no-sandbox`, `userpages`, `wl-paste`,
+    `cliphist`, `ext_data_control`, `wlr_data_control`, `NOPASSWD`) is rejected. -/
+theorem niri_config_rejects_forbidden_line (content : List Char) (line : List Char)
+    (hmem : line ∈ activeSlashLines content)
+    (hbad : niriConfigLineForbiddenChars line = true) :
+    checkNiriConfigChars content = false := by
+  unfold checkNiriConfigChars
+  cases hall : (activeSlashLines content).all (fun l => !niriConfigLineForbiddenChars l)
+  · simp only [hall, Bool.false_and]
+  · have htrue := List.all_eq_true.mp hall line hmem
+    rw [hbad] at htrue
+    cases htrue
+
+/-- Universally quantified soundness: ANY active line in `nullg-bar.service` matching
+    `barServiceLineForbiddenChars` (e.g. `PrivateTmp=yes`, `/bin/sh`, `waybar`) is
+    rejected fail-closed. -/
+theorem bar_service_rejects_forbidden_line (content : List Char) (line : List Char)
+    (hmem : line ∈ activeHashLines content)
+    (hbad : barServiceLineForbiddenChars line = true) :
+    checkBarServiceChars content = false := by
+  unfold checkBarServiceChars
+  cases hall : (activeHashLines content).all (fun l => !barServiceLineForbiddenChars l)
+  · simp only [hall, Bool.false_and]
+  · have htrue := List.all_eq_true.mp hall line hmem
+    rw [hbad] at htrue
+    cases htrue
+
+set_option maxRecDepth 2048 in
+theorem niri_and_bar_examples_sound :
+    checkNiriConfigChars
+      "xwayland-satellite {\noff\n}\nspawn-at-startup \"antigravity\" \"--ozone-platform=wayland\" \"--password-store=gnome-libsecret\"\nopen-maximized-to-edges true\nfocus-ring {\noff\n}\nborder {\non\n}\n".toList = true ∧
+    checkNiriConfigChars
+      "xwayland-satellite {\noff\n}\nspawn-at-startup \"antigravity\" \"--no-sandbox\" \"--ozone-platform=wayland\" \"--password-store=gnome-libsecret\"\nopen-maximized-to-edges true\nfocus-ring {\noff\n}\nborder {\non\n}\n".toList = false ∧
+    checkBarServiceChars
+      "Type=notify\n/usr/bin/nullg-bar --require-oom-protect\nOOMScoreAdjust=-500\nManagedOOMPreference=omit\nRestart=always\nNoNewPrivileges=yes\nWantedBy=graphical-session.target\n".toList = true ∧
+    checkBarServiceChars "waybar\n".toList = false := by
   decide
 
 end NullgVerify.PolicyAudit

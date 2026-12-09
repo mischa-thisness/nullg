@@ -1,0 +1,37 @@
+# NullG v3.2 — Adaptable Top Action Bar Configuration
+# Install template: /usr/share/nullg/bar.toml
+# User override:    ~/.config/nullg/bar.toml (auto-reloads on save or via ∅ -> Reload Config)
+#
+# Exact 16" MacBook Pro (j516s) notch band height: 37 logical px (74 physical px @ scale=2),
+# leaving an unobstructed 3456x2160 (16:10) edge-to-edge workspace below the Action Bar.
+
+height = 37
+notch_width = 220
+notch_pad = 12
+edge_pad = 10
+widget_gap = 8
+
+# Adaptable widget lists (reorder, add, or remove any widget)
+# Supported: menu, workspaces, title, internet, mic, volume, battery, brightness, clock
+left_widgets = ["menu", "workspaces"]
+right_widgets = ["internet", "mic", "volume", "battery", "clock"]
+
+# Clock display ("12h" or "24h")
+clock_format = "12h"
+show_date = true
+
+# OLED Minimal Palette (blends invisibly with the hardware camera notch)
+bg_color = "#000000"
+border_color = "#151820"
+pill_bg = "#0d1017"
+pill_hover = "#171c28"
+pill_active = "#1c2436"
+text_color = "#e6ebf5"
+text_muted = "#7d889c"
+accent_color = "#38bdf8"
+warn_color = "#f59e0b"
+danger_color = "#ef4444"
+ok_color = "#10b981"
+
+menu_label = ""
+font_path = "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf"

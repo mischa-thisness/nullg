@@ -29,6 +29,7 @@ FIXED_FILES = [
     "crates/auth-policy-core/src/lib.rs",
     "crates/boot-policy-core/src/lib.rs",
     "crates/net-policy-core/src/lib.rs",
+    "crates/shell-policy-core/src/lib.rs",
     "lean/lean-toolchain",
     "lean/lakefile.toml",
     "catalogs/supported-models.json",
@@ -43,6 +44,8 @@ FIXED_FILES = [
     "overlay/usr/lib/systemd/system/greetd.service.d/10-nullg.conf",
     "overlay/usr/lib/systemd/user/nullg-lock.service",
     "overlay/usr/lib/systemd/user/nullg-sleep-guard.service",
+    "overlay/usr/lib/systemd/user/nullg-bar.service",
+    "overlay/usr/share/nullg/niri-config.kdl",
 ]
 
 GLOB_PATTERNS = [
