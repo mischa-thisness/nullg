@@ -181,7 +181,8 @@ bash scripts/negative_controls/run_nft_negative_controls.sh
 
 ## Documentation
 
-- [**Documentation, Council & Research Index (`docs/README.md`)**](docs/README.md) — Complete directory of Council verdicts, Deep Research dossiers, architecture specs, and gate records
+- [**Documentation, Council & Research Index (`docs/README.md`)**](docs/README.md) — Complete directory of Council verdicts, security audits, Deep Research dossiers, architecture specs, and gate records
+- [**Full Repository Security, Verification & Packaging Audit (`AUD-20261209-CB85DE3`)**](docs/audits/2026-12-09_full_repository_audit_cb85de3.md) — Complete 245-file / 62,676-LOC audit scorecard and 14-item remediation backlog (`2026-12-09`)
 - [**Physical `j516s` Gate 0A–0C Qualification Record**](docs/gates/GATE_0A_0C_QUALIFICATION_RECORD.md) — Empirical PASS evidence across all three entry gates (`2026-12-07`)
 - [**Architecture & Design Specification (v3.2)**](docs/ARCHITECTURE.md) — Full stack, BOM, 2-core verification plan, and Appendix A TB4/USB4 PQ bring-up harness
 - [**Executive Council Audit (`CNL-20261207-A518`)**](docs/COUNCIL_AUDIT_CNL-20261207-A518.md) — 7-seat adversarial deliberation, 6 primary-source tie-breakers, fault-line rulings, and armed kill criteria

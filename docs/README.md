@@ -16,7 +16,15 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 
 ---
 
-## 2. Deep Research Dossiers (`docs/research/`)
+## 2. Repository Security & Verification Audits (`docs/audits/`)
+
+| ID / Date | Scope | Findings | Document |
+| :--- | :--- | :---: | :--- |
+| `AUD-20261209-CB85DE3` (2026-12-09) | Full repository (`245` files, `62,676` LOC @ `cb85de3`) + all live gates | `14` (`2` Crit · `3` High · `6` Med · `3` Low) | [Full Repository Security, Verification & Packaging Audit (`AUD-20261209-CB85DE3`)](audits/2026-12-09_full_repository_audit_cb85de3.md) |
+
+---
+
+## 3. Deep Research Dossiers (`docs/research/`)
 
 | ID / Date | Grade · Conf | Primary Ratio | Document |
 | :--- | :---: | :---: | :--- |
@@ -26,7 +34,7 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 
 ---
 
-## 3. Architecture Specifications & Historical Blueprints
+## 4. Architecture Specifications & Historical Blueprints
 
 - **[Architecture & Design Specification (`v3.2`, Council-Hardened)](ARCHITECTURE.md)** — Canonical 2-core verified Rust + Lean 4 Apple Silicon specification (`boot-policy-core`, `net-policy-core`, `niri`, Limine, `btrfs-overlayfs`).
 - **[Archived `v0.1` Exploratory Blueprint (2026-12-06, Superseded)](blueprints/2026-12-06_nullg_v0_1_superseded_blueprint.md)** — Pre-Council exploratory design preserved for provenance.
@@ -34,7 +42,7 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 
 ---
 
-## 4. Physical `j516s` Gate 0A–0C Qualification & Burn-In Records
+## 5. Physical `j516s` Gate 0A–0C Qualification & Burn-In Records
 
 - [Physical `j516s` Gate 0A–0C Qualification Record (`2026-12-07` PASS)](gates/GATE_0A_0C_QUALIFICATION_RECORD.md)
 - [Unified Gate 0A–0C Execution Plan](gates/EXECUTION_PLAN_GATE_0A_0C.md)
