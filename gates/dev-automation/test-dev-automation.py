@@ -25,8 +25,10 @@ import unittest
 from pathlib import Path
 
 DEV_DIR = Path(__file__).resolve().parent
+REPO_ROOT = DEV_DIR.parents[1]
 RENDER_SH = DEV_DIR / "render-dev-automation.sh"
 TEARDOWN_SH = DEV_DIR / "teardown-dev-automation.sh"
+CHAOS_SH = REPO_ROOT / "scripts" / "nullg-chaos-soak.sh"
 RUNNER_PY = DEV_DIR / "nullg-lab-runner.py"
 EXAMPLE_CFG = DEV_DIR / "config.example.json"
 
@@ -86,6 +88,7 @@ class TestDevAutomationRenderer(unittest.TestCase):
         scripts = [
             RENDER_SH,
             TEARDOWN_SH,
+            CHAOS_SH,
             DEV_DIR / "scripts" / "install-nullg-dev-initrd-ssh",
             DEV_DIR / "scripts" / "nullg-dev-verify.sh",
         ]
@@ -196,6 +199,36 @@ class TestDevAutomationRenderer(unittest.TestCase):
         self.assertEqual(res.returncode, 0, f"teardown --dry-run failed: {res.stderr}")
         self.assertIn("Dry-run complete", res.stdout)
 
+    def test_chaos_soak_script_dry_run_and_validation(self) -> None:
+        for subcmd in (
+            "preflight",
+            "s2idle",
+            "unlock-lock",
+            "oom",
+            "ui-monkey",
+            "rollback-stage-broken",
+            "rollback-verify-and-recover",
+            "rollback-verify-normal",
+            "security",
+        ):
+            res = self.run_bash_script(CHAOS_SH, [subcmd, "--dry-run"])
+            self.assertEqual(res.returncode, 0, f"chaos {subcmd} --dry-run failed: {res.stderr}\n{res.stdout}")
+            parsed = json.loads(res.stdout)
+            self.assertTrue(parsed.get("ok"))
+            self.assertTrue(parsed.get("dry_run"))
+            self.assertEqual(parsed.get("stage"), subcmd)
+
+        # Negative controls: reject invalid options & non-op:// references
+        bad_cases = [
+            ["security", "--dry-run", "--gate0b-mode", "bogus"],
+            ["security", "--dry-run", "--op-check-ref", "plaintext-secret"],
+            ["s2idle", "--dry-run", "--s2idle-cycles", "abc"],
+            ["nonexistent-stage", "--dry-run"],
+        ]
+        for bad_args in bad_cases:
+            res = self.run_bash_script(CHAOS_SH, bad_args)
+            self.assertNotEqual(res.returncode, 0, f"Expected failure for chaos args={bad_args}")
+
 
 class TestLabRunnerPython(unittest.TestCase):
     @classmethod
@@ -232,6 +265,95 @@ class TestLabRunnerPython(unittest.TestCase):
     def test_reject_invalid_secret_ref(self) -> None:
         with self.assertRaises(ValueError):
             self.runner.resolve_secret("plaintext-not-allowed", "LUKS", force_prompt=False)
+
+    def test_chaos_soak_runner_stages_dry_run_and_receipt(self) -> None:
+        cfg = self.runner.load_config(EXAMPLE_CFG)
+        self.assertEqual(
+            self.runner.parse_chaos_stages("all"),
+            ["preflight", "s2idle", "oom", "ui-monkey", "rollback", "security"],
+        )
+        self.assertEqual(
+            self.runner.parse_chaos_stages("s2idle,security,s2idle"),
+            ["s2idle", "security"],
+        )
+        with self.assertRaises(ValueError):
+            self.runner.parse_chaos_stages("s2idle,bogus")
+
+        plan = self.runner.cmd_chaos_soak(cfg, REPO_ROOT, stages_raw="s2idle,oom,security", dry_run=True)
+        self.assertTrue(plan["ok"])
+        self.assertTrue(plan["dry_run"])
+        self.assertEqual(plan["stages_planned"], ["s2idle", "oom", "security"])
+
+        mixed = "[CHAOS] running...\n{\"ok\": true, \"stage\": \"security\", \"gpu_faults\": 0}\n"
+        self.assertEqual(self.runner._parse_last_json_object(mixed)["stage"], "security")
+
+        sample_report = {
+            "ok": True,
+            "timestamp_utc": "2026-12-12T23:30:00Z",
+            "total_wall_seconds": 312.4,
+            "stages": {
+                "preflight": {"kernel": "7.3.0-aurora1-56", "mesa": "mesa-aurora 26.3"},
+                "s2idle": {
+                    "ok": True,
+                    "completed_cycles": 20,
+                    "target_cycles": 20,
+                    "suspend_stats": {"success_delta": 20, "fail_delta": 0},
+                    "gpu_faults_delta": 0,
+                    "locked_grim_blocked_before": True,
+                    "locked_grim_blocked_after": True,
+                    "leak_telemetry": {"niri_fd_delta": 0, "lock_fd_delta": 0, "shm_files_delta": 0},
+                },
+                "oom": {
+                    "ok": True,
+                    "zram_orig_mib_peak": 1420.5,
+                    "zram_compr_mib_peak": 640.2,
+                    "hog_unit_result": "oom-kill",
+                    "protected_kills": [],
+                    "pids_intact": True,
+                },
+                "ui-monkey": {
+                    "ok": True,
+                    "passed_cycles": 10,
+                    "target_cycles": 10,
+                    "locked_grim_blocked_cycles": 10,
+                    "bad_password_rejections": 5,
+                    "capslock_ctrl_u_cycles": 5,
+                    "pids_intact": True,
+                },
+                "rollback": {
+                    "ok": True,
+                    "recover": {"gate0c_rollback_rc": 0, "rollback_rc": 0},
+                    "normal": {
+                        "gate0c_normal_rc": 0,
+                        "fsck_vfat_n_rc": 0,
+                        "bootctl": {"esp_free_percent": 41, "generations": [1], "stage2_boot_old_preserved": True},
+                    },
+                },
+                "security": {
+                    "ok": True,
+                    "gate0b_mode": "auto",
+                    "gate0b_sandbox": {"pass": 7, "fail": 0},
+                    "opbroker": {
+                        "stress": {
+                            "flood_clean_denies": 64,
+                            "flood_clients": 64,
+                            "flood_p50_ms": 0.9,
+                            "slowloris_enforced": 4,
+                            "slowloris_clients": 4,
+                        }
+                    },
+                    "firewall": {"check_only_rc": 0},
+                    "failed_units": [],
+                    "gpu_faults": 0,
+                    "journal_secret_leaks": 0,
+                },
+            },
+        }
+        md = self.runner.format_chaos_markdown_receipt(sample_report)
+        self.assertIn("`nullg-chaos-soak` — PASS", md)
+        self.assertIn("`20/20` cycles", md)
+        self.assertIn("`64/64`", md)
+        self.assertIn("`0` failed units", md)
 
 
 if __name__ == "__main__":

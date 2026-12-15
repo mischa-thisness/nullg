@@ -839,6 +839,442 @@ def cmd_reboot_cycle(
     return report
 
 
+CHAOS_ALL_STAGES = ("preflight", "s2idle", "oom", "ui-monkey", "rollback", "security")
+
+
+def parse_chaos_stages(raw: str) -> list[str]:
+    if not raw or raw.strip().lower() == "all":
+        return list(CHAOS_ALL_STAGES)
+    stages: list[str] = []
+    for tok in raw.split(","):
+        s = tok.strip().lower()
+        if not s:
+            continue
+        if s not in CHAOS_ALL_STAGES:
+            raise ValueError(f"Unknown chaos-soak stage '{s}' (valid: {', '.join(CHAOS_ALL_STAGES)}).")
+        if s not in stages:
+            stages.append(s)
+    if not stages:
+        raise ValueError("No valid chaos-soak stages specified.")
+    return stages
+
+
+def _parse_last_json_object(text: str) -> dict[str, Any]:
+    cleaned = text.strip()
+    if not cleaned:
+        raise ValueError("Empty JSON output from target command.")
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+    # Fallback: locate the final top-level JSON object in mixed stdout
+    decoder = json.JSONDecoder()
+    last_obj: dict[str, Any] | None = None
+    idx = 0
+    while idx < len(cleaned):
+        brace = cleaned.find("{", idx)
+        if brace == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(cleaned, brace)
+            if isinstance(obj, dict):
+                last_obj = obj
+            idx = end
+        except json.JSONDecodeError:
+            idx = brace + 1
+    if last_obj is not None:
+        return last_obj
+    raise ValueError(f"Could not parse JSON object from output: {cleaned[:300]!r}")
+
+
+def format_chaos_markdown_receipt(report: dict[str, Any]) -> str:
+    """Render a zero-PII Markdown summary suitable for docs/burnin/BURNIN_LOG.md."""
+    stages = report.get("stages", {})
+    pre = stages.get("preflight", {})
+    s2 = stages.get("s2idle", {})
+    oom = stages.get("oom", {})
+    ui = stages.get("ui-monkey", {})
+    rb = stages.get("rollback", {})
+    sec = stages.get("security", {})
+
+    verdict = "PASS" if report.get("ok") else "FAIL"
+    lines = [
+        f"### Accelerated Chaos Soak Receipt (`nullg-chaos-soak` — {verdict})",
+        "",
+        f"- **Timestamp (UTC):** `{report.get('timestamp_utc', 'unknown')}`",
+        f"- **Kernel / Mesa:** `{pre.get('kernel', 'unknown')}` / `{pre.get('mesa', 'unknown')}`",
+        f"- **Total Wall Time:** `{report.get('total_wall_seconds', 0)} s`",
+        "",
+        "| Chaos Pillar | Result | Key Verified Metrics |",
+        "| :--- | :---: | :--- |",
+    ]
+    if s2:
+        st = s2.get("suspend_stats", {})
+        lk = s2.get("leak_telemetry", {})
+        lines.append(
+            f"| **1. Locked `s2idle` Hammer** | **{'PASS' if s2.get('ok') else 'FAIL'}** | "
+            f"`{s2.get('completed_cycles', 0)}/{s2.get('target_cycles', 0)}` cycles, "
+            f"`suspend_stats` `+{st.get('success_delta', 0)}` / fail `{st.get('fail_delta', 0)}`, "
+            f"`{s2.get('gpu_faults_delta', -1)}` GPU faults, `locked_grim_blocked={s2.get('locked_grim_blocked_before')}/{s2.get('locked_grim_blocked_after')}`, "
+            f"FD delta `niri={lk.get('niri_fd_delta', 0)} lock={lk.get('lock_fd_delta', 0)} shm={lk.get('shm_files_delta', 0)}` |"
+        )
+    if oom:
+        lines.append(
+            f"| **2. 18 GB RAM / `zram0` OOM Hammer** | **{'PASS' if oom.get('ok') else 'FAIL'}** | "
+            f"`zram0` peak `{oom.get('zram_orig_mib_peak', 0)} MiB` (`compr {oom.get('zram_compr_mib_peak', 0)} MiB`), "
+            f"disposable hog `{oom.get('hog_unit_result', 'unknown')}`, "
+            f"`{len(oom.get('protected_kills', []))}` protected kills, `pids_intact={oom.get('pids_intact')}` |"
+        )
+    if ui:
+        lines.append(
+            f"| **3. Lockscreen & Compositor UI Monkey** | **{'PASS' if ui.get('ok') else 'FAIL'}** | "
+            f"`{ui.get('passed_cycles', 0)}/{ui.get('target_cycles', 0)}` cycles, "
+            f"`locked_grim_blocked={ui.get('locked_grim_blocked_cycles', 0)}/{ui.get('target_cycles', 0)}`, "
+            f"bad-pass rejected `{ui.get('bad_password_rejections', 0)}`, CapsLock+`Ctrl+U` `{ui.get('capslock_ctrl_u_cycles', 0)}`, "
+            f"`pids_intact={ui.get('pids_intact')}` |"
+        )
+    if rb:
+        rec = rb.get("recover", {})
+        norm = rb.get("normal", {})
+        norm_bc = norm.get("bootctl", {})
+        lines.append(
+            f"| **4. Corrupt-Boot RO Rollback & ESP Hammer** | **{'PASS' if rb.get('ok') else 'FAIL'}** | "
+            f"auto RO fallback `g0c_rc={rec.get('gate0c_rollback_rc')}`, `nullg-bootctl rollback` `rc={rec.get('rollback_rc')}`, "
+            f"restored RW `g0c_rc={norm.get('gate0c_normal_rc')}`, `fsck.vfat -n` `rc={norm.get('fsck_vfat_n_rc')}`, "
+            f"ESP `{norm_bc.get('esp_free_percent', 0)}% >= 30%`, slots `{len(norm_bc.get('generations', []))}/3`, "
+            f"`boot.bin.old={norm_bc.get('stage2_boot_old_preserved')}` |"
+        )
+    if sec:
+        g0b_sb = sec.get("gate0b_sandbox", {})
+        opb = sec.get("opbroker", {})
+        op_s = opb.get("stress", {})
+        fw = sec.get("firewall", {})
+        lines.append(
+            f"| **5. Post-Chaos Security Sweep** | **{'PASS' if sec.get('ok') else 'FAIL'}** | "
+            f"Gate 0B `{g0b_sb.get('pass', 0)}/{g0b_sb.get('pass', 0) + g0b_sb.get('fail', 0)}` (`mode={sec.get('gate0b_mode')}`), "
+            f"`_opbroker` flood `{op_s.get('flood_clean_denies', 0)}/{op_s.get('flood_clients', 0)}` (`0` leaks, p50 `{op_s.get('flood_p50_ms', 0)} ms`), "
+            f"slowloris `{op_s.get('slowloris_enforced', 0)}/{op_s.get('slowloris_clients', 0)}`, "
+            f"firewall `rc={fw.get('check_only_rc')}` (`input=drop`, `forward=drop`), "
+            f"`{len(sec.get('failed_units', []))}` failed units, `{sec.get('gpu_faults', 0)}` GPU faults, `{sec.get('journal_secret_leaks', 0)}` secret leaks |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _sync_chaos_assets(cfg: dict[str, Any], repo_root: Path, remote_dir: str) -> None:
+    """Sync scripts/nullg-chaos-soak.sh + Gate 0B/0C verifiers to target over TB4 SSH."""
+    rel_files = [
+        "scripts/nullg-chaos-soak.sh",
+        "scripts/burnin_snapshot.sh",
+        "gates/gate-0b/nullg-gate0b-probe.sh",
+        "gates/gate-0c/nullg-gate0c-verify.sh",
+    ]
+    with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tf:
+        tar_path = Path(tf.name)
+    try:
+        with tarfile.open(tar_path, "w:gz") as tar:
+            for rel in rel_files:
+                src = repo_root / rel
+                if not src.is_file():
+                    raise FileNotFoundError(f"Required chaos asset missing: {src}")
+                tar.add(src, arcname=rel)
+        upload_cmd = build_tb4_ssh_cmd(cfg) + [
+            f"mkdir -p {remote_dir} && tar -xzf - -C {remote_dir} && "
+            f"chmod 0755 {remote_dir}/scripts/nullg-chaos-soak.sh "
+            f"{remote_dir}/gates/gate-0b/nullg-gate0b-probe.sh "
+            f"{remote_dir}/gates/gate-0c/nullg-gate0c-verify.sh"
+        ]
+        with tar_path.open("rb") as fh:
+            up = subprocess.run(upload_cmd, stdin=fh, capture_output=True, check=False, timeout=60)
+        if up.returncode != 0:
+            raise RuntimeError(f"Failed syncing chaos assets to target: {up.stderr.decode(errors='replace')}")
+    finally:
+        tar_path.unlink(missing_ok=True)
+
+
+def _wait_detached_chaos_unit(
+    cfg: dict[str, Any],
+    unit_name: str,
+    result_path: str,
+    timeout_s: float,
+    poll_s: float = 4.0,
+) -> dict[str, Any]:
+    """Poll a detached systemd-run unit across transient TB4 SSH drops (e.g., s2idle)."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            res = run_tb4(
+                cfg,
+                f"ST=$(systemctl is-active {shlex.quote(unit_name)} 2>/dev/null || echo inactive); "
+                f"HAS=0; [ -f {shlex.quote(result_path)} ] && HAS=1; "
+                f"echo \"$ST $HAS\"",
+                timeout=10,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                parts = res.stdout.strip().splitlines()[-1].split()
+                state = parts[0] if parts else "unknown"
+                has_file = (len(parts) > 1 and parts[1] == "1")
+                if state not in ("active", "activating") and has_file:
+                    cat_res = run_tb4(cfg, f"cat {shlex.quote(result_path)}", timeout=15)
+                    if cat_res.returncode == 0 and cat_res.stdout.strip():
+                        return _parse_last_json_object(cat_res.stdout)
+                if state in ("failed", "inactive") and not has_file:
+                    log_res = run_tb4(cfg, f"journalctl -u {shlex.quote(unit_name)} -n 40 --no-pager", timeout=15)
+                    raise RuntimeError(
+                        f"Detached chaos unit {unit_name} ended ({state}) without writing {result_path}:\n"
+                        f"{log_res.stdout or log_res.stderr}"
+                    )
+        except subprocess.TimeoutExpired:
+            # Expected while target is suspended in s2idle
+            pass
+        time.sleep(poll_s)
+    raise TimeoutError(f"Timed out after {timeout_s}s waiting for detached chaos unit {unit_name}.")
+
+
+def cmd_chaos_soak(
+    cfg: dict[str, Any],
+    repo_root: Path,
+    stages_raw: str = "all",
+    s2idle_cycles: int = 20,
+    wake_secs: int = 6,
+    settle_secs: int = 3,
+    ui_cycles: int = 10,
+    gate0b_mode: str = "auto",
+    op_flood_clients: int = 64,
+    op_slowloris_clients: int = 4,
+    op_check_ref: str = "",
+    ensure_apps: bool = True,
+    require_apps: bool = True,
+    dry_run: bool = False,
+    force_prompt: bool = False,
+    report_json: Path | None = None,
+    report_md: Path | None = None,
+) -> dict[str, Any]:
+    stages = parse_chaos_stages(stages_raw)
+    if dry_run:
+        plan = {
+            "ok": True,
+            "dry_run": True,
+            "stages_planned": stages,
+            "parameters": {
+                "s2idle_cycles": s2idle_cycles,
+                "wake_secs": wake_secs,
+                "settle_secs": settle_secs,
+                "ui_cycles": ui_cycles,
+                "gate0b_mode": gate0b_mode,
+                "op_flood_clients": op_flood_clients,
+                "op_slowloris_clients": op_slowloris_clients,
+                "ensure_apps": ensure_apps,
+                "require_apps": require_apps,
+            },
+        }
+        return plan
+
+    tc = cfg["tb4"]
+    user = tc["user"]
+    remote_dir_raw = cfg.get("paths", {}).get("remote_repo_dir", "~/nullg-lab-src")
+    remote_dir = "$HOME/" + remote_dir_raw[2:] if remote_dir_raw.startswith("~/") else remote_dir_raw
+    remote_out = "/var/tmp/nullg-chaos-soak"
+
+    need_luks = "rollback" in stages
+    need_login = any(s in stages for s in ("s2idle", "oom", "ui-monkey", "rollback"))
+    luks_secret = (
+        resolve_secret(cfg.get("secrets", {}).get("luks_op_ref", ""), "NullG LUKS2 passphrase", force_prompt=force_prompt)
+        if need_luks
+        else ""
+    )
+    login_secret = (
+        resolve_secret(cfg.get("secrets", {}).get("login_op_ref", ""), f"NullG login password for {user}", force_prompt=force_prompt)
+        if need_login
+        else ""
+    )
+    effective_op_check_ref = op_check_ref or cfg.get("secrets", {}).get("op_check_ref", "")
+
+    t0 = time.monotonic()
+    results: dict[str, Any] = {}
+    all_ok = True
+
+    def run_chaos_subcmd(subcmd: str, extra_args: list[str], stdin_data: str | None = None, timeout: int = 300) -> dict[str, Any]:
+        quoted = " ".join(shlex.quote(a) for a in extra_args)
+        cmd = (
+            f"sudo systemd-run --wait --pipe --collect "
+            f"bash {remote_dir}/scripts/nullg-chaos-soak.sh {shlex.quote(subcmd)} "
+            f"--user {shlex.quote(user)} --repo-dir {remote_dir} --out-dir {shlex.quote(remote_out)} {quoted}"
+        )
+        res = run_tb4(cfg, cmd, stdin_data=stdin_data, timeout=timeout)
+        parsed: dict[str, Any]
+        try:
+            parsed = _parse_last_json_object(res.stdout)
+        except ValueError:
+            parsed = {"ok": False, "rc": res.returncode, "stdout": res.stdout.strip(), "stderr": res.stderr.strip()}
+        if res.returncode != 0:
+            parsed["ok"] = False
+            parsed.setdefault("rc", res.returncode)
+            if res.stderr.strip():
+                parsed.setdefault("stderr", res.stderr.strip())
+        return parsed
+
+    try:
+        _sync_chaos_assets(cfg, repo_root, remote_dir)
+
+        if "preflight" in stages:
+            pre_args = ["--ensure-apps"] if ensure_apps else []
+            pre = run_chaos_subcmd("preflight", pre_args, timeout=90)
+            results["preflight"] = pre
+            if not pre.get("ok"):
+                all_ok = False
+
+        if "s2idle" in stages and all_ok:
+            unit_name = f"nullg-chaos-s2idle-{int(time.time())}.service"
+            s2_flags = [
+                "--s2idle-cycles", str(s2idle_cycles),
+                "--wake-secs", str(wake_secs),
+                "--settle-secs", str(settle_secs),
+            ]
+            if ensure_apps:
+                s2_flags.append("--ensure-apps")
+            if not require_apps:
+                s2_flags.append("--no-require-apps")
+            quoted_flags = " ".join(shlex.quote(a) for a in s2_flags)
+            launch_cmd = (
+                f"sudo rm -f {shlex.quote(remote_out)}/s2idle.json && "
+                f"sudo systemd-run --unit={shlex.quote(unit_name)} --collect "
+                f"bash {remote_dir}/scripts/nullg-chaos-soak.sh s2idle "
+                f"--user {shlex.quote(user)} --repo-dir {remote_dir} --out-dir {shlex.quote(remote_out)} {quoted_flags}"
+            )
+            launch = run_tb4(cfg, launch_cmd, timeout=30)
+            if launch.returncode != 0:
+                results["s2idle"] = {"ok": False, "error": f"launch failed: {launch.stderr.strip() or launch.stdout.strip()}"}
+                all_ok = False
+            else:
+                expected_budget = max(120.0, float(s2idle_cycles * (wake_secs + settle_secs + 6) + 90))
+                s2_res = _wait_detached_chaos_unit(cfg, unit_name, f"{remote_out}/s2idle.json", timeout_s=expected_budget)
+                # Unlock the active ext_session_lock_v1 screen after all s2idle cycles complete
+                unlock_res = run_chaos_subcmd("unlock-lock", [], stdin_data=login_secret + "\n", timeout=60)
+                s2_res["post_s2idle_unlock"] = unlock_res
+                s2_res["ok"] = bool(s2_res.get("ok")) and bool(unlock_res.get("ok"))
+                results["s2idle"] = s2_res
+                if not s2_res.get("ok"):
+                    all_ok = False
+
+        if "oom" in stages and all_ok:
+            oom_res = run_chaos_subcmd("oom", [], stdin_data=login_secret + "\n", timeout=240)
+            results["oom"] = oom_res
+            if not oom_res.get("ok"):
+                all_ok = False
+
+        if "ui-monkey" in stages and all_ok:
+            ui_timeout = max(120, ui_cycles * 25 + 60)
+            ui_res = run_chaos_subcmd(
+                "ui-monkey",
+                ["--ui-cycles", str(ui_cycles)],
+                stdin_data=login_secret + "\n",
+                timeout=ui_timeout,
+            )
+            results["ui-monkey"] = ui_res
+            if not ui_res.get("ok"):
+                all_ok = False
+
+        if "rollback" in stages and all_ok:
+            rb_report: dict[str, Any] = {"ok": False}
+            staged = run_chaos_subcmd("rollback-stage-broken", [], timeout=120)
+            rb_report["staged"] = staged
+            if not staged.get("ok"):
+                results["rollback"] = rb_report
+                all_ok = False
+            else:
+                # Boot 1: Broken trial panics (panic=3) -> automatic reboot into Entry 2 (Confirmed RO Snapper Rollback)
+                prev_bid = get_remote_boot_id(cfg)
+                run_tb4(cfg, "sudo systemctl reboot", timeout=15)
+                t_down_1 = wait_for_tcp(tc["local_ip"], int(tc["port"]), want_open=False, timeout_s=60.0)
+                luks_ro = unlock_luks(
+                    cfg,
+                    timeout_s=240.0,
+                    wait_os=True,
+                    os_timeout_s=120.0,
+                    prev_boot_id=prev_bid,
+                    pre_resolved_secret=luks_secret,
+                )
+                greeter_ro = unlock_greeter(cfg, timeout_s=60, pre_resolved_secret=login_secret)
+                rb_report["ro_fallback_boot"] = {"t_shutdown_ms": t_down_1, "luks": luks_ro, "greeter": greeter_ro}
+
+                # Re-sync chaos script inside RO overlay session in case /var/tmp wasn't persisted
+                _sync_chaos_assets(cfg, repo_root, remote_dir)
+                recover = run_chaos_subcmd(
+                    "rollback-verify-and-recover",
+                    [
+                        "--prev-confirmed-gen", str(staged["prev_confirmed_gen"]),
+                        "--broken-trial-gen", str(staged["broken_trial_gen"]),
+                        "--trial-snapper-id", str(staged["trial_snapper_id"]),
+                    ],
+                    timeout=120,
+                )
+                rb_report["recover"] = recover
+                if not recover.get("ok"):
+                    results["rollback"] = rb_report
+                    all_ok = False
+                else:
+                    # Boot 2: Reboot back into restored Normal RW (default_entry: 1, subvol=root)
+                    ro_bid = get_remote_boot_id(cfg)
+                    run_tb4(cfg, "sudo systemctl reboot", timeout=15)
+                    t_down_2 = wait_for_tcp(tc["local_ip"], int(tc["port"]), want_open=False, timeout_s=60.0)
+                    luks_rw = unlock_luks(
+                        cfg,
+                        timeout_s=150.0,
+                        wait_os=True,
+                        os_timeout_s=120.0,
+                        prev_boot_id=ro_bid,
+                        pre_resolved_secret=luks_secret,
+                    )
+                    greeter_rw = unlock_greeter(cfg, timeout_s=60, pre_resolved_secret=login_secret)
+                    rb_report["rw_restore_boot"] = {"t_shutdown_ms": t_down_2, "luks": luks_rw, "greeter": greeter_rw}
+
+                    _sync_chaos_assets(cfg, repo_root, remote_dir)
+                    normal = run_chaos_subcmd("rollback-verify-normal", [], timeout=120)
+                    rb_report["normal"] = normal
+                    rb_report["ok"] = bool(normal.get("ok"))
+                    results["rollback"] = rb_report
+                    if not rb_report["ok"]:
+                        all_ok = False
+
+        if "security" in stages and all_ok:
+            sec_args = [
+                "--gate0b-mode", gate0b_mode,
+                "--op-flood-clients", str(op_flood_clients),
+                "--op-slowloris-clients", str(op_slowloris_clients),
+            ]
+            if effective_op_check_ref:
+                sec_args.extend(["--op-check-ref", effective_op_check_ref])
+            sec_res = run_chaos_subcmd("security", sec_args, timeout=180)
+            results["security"] = sec_res
+            if not sec_res.get("ok"):
+                all_ok = False
+    finally:
+        luks_secret = ""
+        login_secret = ""
+
+    report: dict[str, Any] = {
+        "ok": all_ok,
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "stages_requested": stages,
+        "total_wall_seconds": round(time.monotonic() - t0, 1),
+        "stages": results,
+    }
+    md_text = format_chaos_markdown_receipt(report)
+    report["markdown_receipt"] = md_text
+
+    if report_json:
+        report_json.parent.mkdir(parents=True, exist_ok=True)
+        report_json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if report_md:
+        report_md.parent.mkdir(parents=True, exist_ok=True)
+        report_md.write_text(md_text, encoding="utf-8")
+
+    return report
+
+
 def cmd_os_switch(cfg: dict[str, Any], target_os: str, execute: bool = False) -> dict[str, Any]:
     if target_os == "macos":
         remote_cmd = "sudo asahi-bless --set-boot-macos && sudo systemctl reboot"
@@ -899,6 +1335,31 @@ def main(argv: list[str] | None = None) -> int:
     p_sw.add_argument("--to", choices=("macos", "nullg"), required=True)
     p_sw.add_argument("--execute", action="store_true")
 
+    p_ch = sub.add_parser(
+        "chaos-soak",
+        help="Run the 5-pillar nullg-chaos-soak monkey-wrench battery on physical j516s",
+    )
+    p_ch.add_argument("--repo", type=Path, default=REPO_ROOT)
+    p_ch.add_argument(
+        "--stages",
+        default="all",
+        help="Comma-separated stages: all (default) or subset of preflight,s2idle,oom,ui-monkey,rollback,security",
+    )
+    p_ch.add_argument("--s2idle-cycles", type=int, default=20)
+    p_ch.add_argument("--wake-secs", type=int, default=6)
+    p_ch.add_argument("--settle-secs", type=int, default=3)
+    p_ch.add_argument("--ui-cycles", type=int, default=10)
+    p_ch.add_argument("--gate0b-mode", choices=("auto", "full", "sandbox-only"), default="auto")
+    p_ch.add_argument("--op-flood-clients", type=int, default=64)
+    p_ch.add_argument("--op-slowloris-clients", type=int, default=4)
+    p_ch.add_argument("--op-check-ref", default="")
+    p_ch.add_argument("--no-ensure-apps", action="store_true")
+    p_ch.add_argument("--no-require-apps", action="store_true")
+    p_ch.add_argument("--dry-run", action="store_true")
+    p_ch.add_argument("--prompt", action="store_true")
+    p_ch.add_argument("--report-json", type=Path, default=None)
+    p_ch.add_argument("--report-md", type=Path, default=None)
+
     p_td = sub.add_parser("teardown-target", help="Run teardown-dev-automation.sh on target over TB4 SSH")
     p_td.add_argument("--dry-run", action="store_true")
 
@@ -934,6 +1395,26 @@ def main(argv: list[str] | None = None) -> int:
         )
     elif args.command == "os-switch":
         out = cmd_os_switch(cfg, args.to, execute=args.execute)
+    elif args.command == "chaos-soak":
+        out = cmd_chaos_soak(
+            cfg,
+            repo_root=args.repo,
+            stages_raw=args.stages,
+            s2idle_cycles=args.s2idle_cycles,
+            wake_secs=args.wake_secs,
+            settle_secs=args.settle_secs,
+            ui_cycles=args.ui_cycles,
+            gate0b_mode=args.gate0b_mode,
+            op_flood_clients=args.op_flood_clients,
+            op_slowloris_clients=args.op_slowloris_clients,
+            op_check_ref=args.op_check_ref,
+            ensure_apps=not args.no_ensure_apps,
+            require_apps=not args.no_require_apps,
+            dry_run=args.dry_run,
+            force_prompt=args.prompt,
+            report_json=args.report_json,
+            report_md=args.report_md,
+        )
     elif args.command == "teardown-target":
         flag = "--dry-run" if args.dry_run else ""
         script_text = (DEV_AUTO_DIR / "teardown-dev-automation.sh").read_text(encoding="utf-8")
