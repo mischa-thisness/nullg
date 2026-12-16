@@ -1,0 +1,70 @@
+# NullG (`mischa-thisness/nullg`)
+
+> Minimal Boot-to-Antigravity Arch Linux ARM (`aarch64`) distribution for Apple Silicon built on Aurora Silicon (`linux-aurora 7.3.0` native 16K pages, `mesa-aurora 26.3` AGX3 GLES + Borealis Vulkan 1.4, Limine). Pairs 6 hardened stable-Rust runtime crates with 5 Charon + Aeneas → Lean 4 (`v4.36.0`) kernel-checked policy cores (`11` workspace crates total), frozen static gatekeeper `nullg-verify`, kernel Landlock + Stage 2 seccomp-BPF + `bwrap` confinement, and hardware-tested LUKS2 + `btrfs-overlayfs` Snapper rollback.
+
+- **Repository:** https://github.com/mischa-thisness/nullg
+- **Signed `[nullg]` Testing Feed:** https://mischa-thisness.github.io/nullg/testing/aarch64/
+- **License:** MIT ([LICENSE](LICENSE))
+- **Status (`2026-12-16`):** Physical `Mac15,7` (`apple,j516s`, M3 Pro `T6030`, 18 GB RAM) Gates 0A, 0B, and 0C PASS; Phase 0 / Steps 3–4.11, `NC-2` multi-kernel ExecSeal hardening, full-repo audit `AUD-20261209-CB85DE3`, AlphaProof Code charter (`DR-20261209-277E` / `CNL-20261209-79B8`), and Issue `#6` 5-pillar `scripts/nullg-chaos-soak.sh` tooling verified; active 14-day burn-in ahead of the `2026-12-20` mandatory Council revisit (`CNL-20261207-A518`).
+
+## Verified Snapshot (`2026-12-16`)
+
+- **5 Lean 4 Policy Cores (`#![no_std]`, `#![forbid(unsafe_code)]`, zero external deps):**
+  - [crates/auth-policy-core/src/lib.rs](crates/auth-policy-core/src/lib.rs) → [lean/Proofs/AuthPolicyProofs.lean](lean/Proofs/AuthPolicyProofs.lean) — LUKS2 SSO keyring revocation (`greeter`/`root` guards), single-human-user greeter fold, fail-closed `ext_session_lock_v1` & `systemd-logind` sleep/lid-close lock guard, OOM `-1000..=-900` / TTL `<= 120s` bounds, restricted initrd unlock allowlist.
+  - [crates/boot-policy-core/src/lib.rs](crates/boot-policy-core/src/lib.rs) → [lean/Proofs/BootPolicyProofs.lean](lean/Proofs/BootPolicyProofs.lean) — boot generation & rollback monotonicity, dynamic `511 MiB` ESP budget (`free * 100 >= total * 30`, `<= 3` slots), GC safety, zero `dtb_path`, `m1n1/boot.bin.old` retention, `fsck.vfat -a` `0|1` policy.
+  - [crates/net-policy-core/src/lib.rs](crates/net-policy-core/src/lib.rs) → [lean/Proofs/NetPolicyProofs.lean](lean/Proofs/NetPolicyProofs.lean) — canonical default-deny `inet nullg_filter` (`input drop`, `forward drop`) `nftables` AST compiler & packet-filter semantics.
+  - [crates/shell-policy-core/src/lib.rs](crates/shell-policy-core/src/lib.rs) → [lean/Proofs/ShellPolicyProofs.lean](lean/Proofs/ShellPolicyProofs.lean) — closed non-escalating Action Bar dispatch, hardware volume (`<= 100%`) / brightness (`>= 1%`) clamps, notch-safe adaptable geometry (`37` logical px / `[742, 986]`), monotonic wing allocation & disjoint hit-testing.
+  - [crates/wm-policy-core/src/lib.rs](crates/wm-policy-core/src/lib.rs) → [lean/Proofs/WmPolicyProofs.lean](lean/Proofs/WmPolicyProofs.lean) — `wp_security_context_v1` + `SO_PEERCRED` client trust tiers, Wayland global filtering (hard-banning ambient clipboard, XWayland/X11, fractional scale, virtual input), exact-integer-scale & notch-safe work area, `$NIRI_SOCKET` IPC/OOM/UMask bounds.
+- **6 Stable-Rust Runtime Crates (Zero Shell Scripts in Userspace Auth/Firewall/ESP/Bar Paths):**
+  - [crates/nullg-bootctl/src/manager.rs](crates/nullg-bootctl/src/manager.rs) — `nullg-bootctl`, `nullg-update`, `sync-efi`, `esp-handoff` (`0.1.0-6`).
+  - [crates/nullg-login/src/lock_state.rs](crates/nullg-login/src/lock_state.rs) — `greetd` IPC greeter (`--auto-single-user`), direct-`SYS_keyctl` `clear-cryptkey`, pure-Rust D-Bus 1.0 `sleep-guard`, `ext_session_lock_v1` lockscreen (`AlignedCmsgBuf` `SCM_RIGHTS`), dev-only `nullg-initrd-unlock` (`0.1.0-8`).
+  - [crates/nullg-bar/src/lib.rs](crates/nullg-bar/src/lib.rs) — notch-native `zwlr_layer_shell_v1` top Action Bar + `nullg-reboot-macos` (`0.1.0-3`).
+  - [crates/nullg-firewall/src/lib.rs](crates/nullg-firewall/src/lib.rs) — `/usr/bin/nullg-apply-firewall` backed by `net-policy-core` with byte-for-byte ruleset integrity checks (packaged in `nullg-base 0.1.0-5`).
+  - [crates/nullg-opbroker/src/broker.rs](crates/nullg-opbroker/src/broker.rs) — `_opbroker` Unix socket daemon + SGID `/usr/bin/nullg-op-read` (`LoadCredential` `0600` + `SO_PEERCRED` + `allowlist.toml`, `0.1.0-2`).
+  - [crates/nullg-confinement/src/runtime.rs](crates/nullg-confinement/src/runtime.rs) — kernel Landlock ABI v1..v6+ + Stage 2 classic-BPF seccomp + `bwrap` agent-subshell confinement (`0.1.0-2`, `7/7` Gate 0B probes, `0` escapes).
+- **Proof, Gatekeeper & Test Metrics:**
+  - Extraction toolchain: Charon `e24d7237` (`nightly-2026-11-25`) → Aeneas `7d2dc399` → Lean 4 `v4.36.0`.
+  - Independent kernel replay: `leanchecker` & `leanchecker-paranoid` `11/11` modules, `1,850` declarations (`664` theorems, `1,186` defs), `0 sorryAx`, `0 Lean.ofReduceBool`, standard axioms only (`{propext, Classical.choice, Quot.sound}`).
+  - `NC-2` Multi-Kernel ExecSeal (`bwrap`): `con-ron --verified` & `con-leche --verified` `6/6` over `22,304` exported declarations, `0` compiler overrides, `0` statement-origin violations, `13/13` guard-mutation kills ([scripts/negative_controls/test_verification_guards.py](scripts/negative_controls/test_verification_guards.py)).
+  - Frozen Lean 4 static gatekeeper ([lean/NullgVerify/Main.lean](lean/NullgVerify/Main.lean)): `49/49` `--self-test` PASS, `36/36` FIPS 180-4 SHA-256 pins verified ([spec-pins.sha256](spec-pins.sha256)), M3 Max `T6031`/`T6034` hard-blocked pre-partition.
+  - Workspace Rust tests: `99/99` PASS across all `11` crates (`0` CI-flagged & `aarch64-unknown-linux-gnu` clippy warnings).
+  - Dev-only lab automation & chaos soak: [scripts/nullg-chaos-soak.sh](scripts/nullg-chaos-soak.sh) + [gates/dev-automation/nullg-lab-runner.py](gates/dev-automation/nullg-lab-runner.py) (`9/9` self-tests PASS; never bundled in `overlay/` or public images).
+
+## Core Documentation
+
+- [README.md](README.md) — Overview, monorepo compilation firewall, live verification ledger, hardware matrix, and reproduction steps
+- [AGENTS.md](AGENTS.md) — AI agent & contributor charter, verification commands, invariants, and hygiene rules
+- [VERIFICATION.md](VERIFICATION.md) — Honest Trusted Computing Base (TCB), formal guarantees vs. explicit non-claims, and full verification run record
+- [ROADMAP.md](ROADMAP.md) — Gate 0A–0C, v0.1 burn-in status, and post-revisit Phase 1/2 caps
+- [CHANGELOG.md](CHANGELOG.md) — Keep a Changelog 1.1.0 release and engineering history
+- [docs/README.md](docs/README.md) — Master index of Council verdicts, security audits, Deep Research dossiers, and hardware gate records
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — v3.2 Council-hardened architectural specification
+- [docs/COUNCIL_AUDIT_CNL-20261207-A518.md](docs/COUNCIL_AUDIT_CNL-20261207-A518.md) — Governing Executive Council pivot & burn-in kill criteria
+- [docs/audits/2026-12-09_full_repository_audit_cb85de3.md](docs/audits/2026-12-09_full_repository_audit_cb85de3.md) — Full 245-file / 62,676-LOC audit scorecard (`AUD-20261209-CB85DE3`, 14 ranked findings)
+- [docs/council/CNL-20261209-79B8_alphaproof_code_nullg_charter.md](docs/council/CNL-20261209-79B8_alphaproof_code_nullg_charter.md) — AlphaProof Code charter (`Gate W0` operational rescue → `Wave 1B`)
+- [docs/research/DR-20261209-277E_alphaproof_code_nullg_audit.md](docs/research/DR-20261209-277E_alphaproof_code_nullg_audit.md) — AlphaProof Code & `code-verification` audit dossier
+- [docs/gates/GATE_0A_0C_QUALIFICATION_RECORD.md](docs/gates/GATE_0A_0C_QUALIFICATION_RECORD.md) — Physical `j516s` Gate 0A–0C PASS record
+- [docs/burnin/BURNIN_LOG.md](docs/burnin/BURNIN_LOG.md) — 14-day physical `j516s` daily-driver burn-in log (`2026-12-07` → `2026-12-20`)
+- [sources.lock.json](sources.lock.json) — Immutable upstream toolchain, Aurora snapshot, and fetcher SHA pins
+- [spec-pins.sha256](spec-pins.sha256) — 36 cryptographic closure pins verified by `nullg-verify` and Python
+
+## Verification & Hygiene Entrypoints
+
+```bash
+cargo test --workspace
+python3 scripts/negative_controls/check_axioms_and_leanchecker.py --paranoid --multi-kernel
+python3 scripts/negative_controls/test_verification_guards.py
+(cd lean && lake exe nullg-verify --self-test && lake exe nullg-verify --check-spec-pins ../spec-pins.sha256 --root ..)
+python3 scripts/negative_controls/spec_pins.py --verify
+python3 catalogs/build_schema5_catalog.py --check
+python3 scripts/promote_fetcher.py --audit
+python3 gates/dev-automation/test-dev-automation.py
+python3 scripts/audit_repo_hygiene.py
+```
+
+## Explicit Non-Claims & Scope Boundaries
+
+- NullG does **not** claim a formally verified OS, kernel, Wayland compositor, or UEFI firmware. Formal proofs cover strictly the 5 isolated policy cores and `nullg-verify` static overlay soundness theorems.
+- Aurora `uboot-aurora` does not enforce hardware-rooted UEFI Secure Boot over the FAT32 ESP; physical Evil-Maid bootkit attacks remain outside v0 Linux userspace guarantees.
+- M3 Max (`T6031`/`T6034`) devices are hard-blocked pre-partition until upstream kernel/Mesa support matures.
+- Optional Phase 1 (`nullg-wm`) and Phase 2 (`nullg-uki-boot`) crates remain strictly frozen until the `2026-12-20` mandatory Council revisit.
