@@ -57,6 +57,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq bubblewrap
+          # Ubuntu 24.04 AppArmor restricts unprivileged userns by default, blocking bwrap --unshare-net loopback setup
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build Lean 4 proofs & nullg-verify
         working-directory: lean
         run: lake build

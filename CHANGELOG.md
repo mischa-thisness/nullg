@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Ubuntu 24.04 CI `bwrap` ExecSeal AppArmor Unblock (`.github/workflows/ci.yml`, Gate W0):** Added `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` in `lean-proofs-and-verify` so `bubblewrap --unshare-net` loopback setup succeeds cleanly on GitHub Actions `ubuntu-24.04` runners without weakening `--require-sandbox --paranoid --multi-kernel` ExecSeal containment (`0%` Lean churn).
+
 ### Changed
 - **2026-12-16 Documentation Reconciliation, `llms.txt` / `AGENTS.md` & Visual Surface Refresh (`README.md`, `llms.txt`, `AGENTS.md`):** Reconciled all internal `README.md` metric and layout drift (`AUD-14`) to the verified `2026-12-16` state (5 Charon + Aeneas → Lean 4 `v4.36.0` policy cores across 11 Rust crates, `11/11` `leanchecker`/`leanchecker-paranoid`, `1,850` decls / `664` thms / `0 sorryAx`, `NC-2` `bwrap` ExecSeal `con-ron`/`con-leche` `6/6` over `22,304` decls, `13/13` guard-mutation kills, `49/49` `nullg-verify`, `36/36` `spec-pins.sha256`, `99/99` workspace Rust tests, `9/9` dev-automation & chaos-soak self-tests, 6 first-party `aarch64` packages, Steps 4.8–4.11, `DR-20261209-277E`/`CNL-20261209-79B8`, and Issue `#6` `scripts/nullg-chaos-soak.sh`), added `crates/nullg-firewall` and `scripts/nullg-chaos-soak.sh` to the monorepo layout table, and published clean public-safe `llms.txt` and `AGENTS.md` alongside the 2026-12-16 visual documentation refresh (`0%` Lean churn, `36/36` `spec-pins.sha256` unchanged, `0` hygiene findings).
 
